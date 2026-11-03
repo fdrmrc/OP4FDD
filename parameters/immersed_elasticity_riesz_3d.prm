@@ -1,0 +1,151 @@
+# =====================================================================
+#  3D test case for immersed_elasticity_riesz_mpi
+#
+#  Fictitious-domain / distributed Lagrange multiplier formulation of an
+#  immersed LINEAR ELASTICITY interface problem, solved with a
+#  block-diagonal  Riesz-map preconditioner
+#
+#     B = diag( A1^{-1}, (A2 + c_M*M)^{-1},
+#               M^{-1}(K_eff + c_M_modulus*M)M^{-1} )
+#
+#  applied with MINRES to the symmetric saddle-point system. Here
+#     A1      = elasticity form on Omega  with (lambda_1, mu_1)
+#     A2      = elasticity form on Omega2 with the JUMP (d_lam, d_mu)
+#     K_eff   = elasticity form on Omega2 with the per-coefficient HARMONIC
+#               MEANS  lam_eff = lam_1*d_lam/(lam_1+d_lam),
+#                      mu_eff  = mu_1 *d_mu /(mu_1 +d_mu )
+#     c_M_modulus = 2*mu_eff + lam_eff
+#     c_M         = c_M_modulus / diam(Omega2)^2
+#
+#  Run from the build directory with:
+#     mpirun -np <N> ./immersed_elasticity_riesz_mpi ../parameters/immersed_elasticity_riesz_3d.prm 3
+#  (the trailing "3" is required; without it the program runs in 2D).
+# =====================================================================
+subsection Immersed Elasticity Problem
+  # Lame parameters. The immersed values must be >= the background ones; the
+  # jump (lambda_2 - lambda_1, mu_2 - mu_1) is what drives the interface
+  # problem.
+  set lambda background                  = 2
+  set mu background                      = 1
+  set lambda immersed                    = 2000
+  set mu immersed                        = 1000
+
+  set Coupling quadrature order          = 3
+
+  # Not implemented in immersed_elasticity_riesz_mpi: declared, but ignored.
+  set Export matrices for eigs-analysis  = false
+
+  # Invert the primal diagonal blocks A1 and (A2 + c_M*M) exactly with
+  # MUMPS instead of AMG V-cycles. Exact SPD blocks keep MINRES valid
+  # and show the quality of the *ideal* operator preconditioner, isolated from
+  # the AMG-cycle quality. Set to false for the scalable (AMG) variant.
+  set Use direct solver for diagonal blocks = false#true
+
+  set Use block-triangular version with GMRES = false#true
+
+  # Apply the primal blocks as an inner CG solve preconditioned by AMG instead
+  # of a fixed number of V-cycles. Guarantees uniform spectral equivalence, but
+  # makes the preconditioner nonlinear, so the outer solver switches from MINRES
+  # to GMRES automatically. With "Number of cycles = 3" below this is NOT
+  # needed: three V-cycles already track the ideal counts to within ~4.
+  # set Use inner CG for diagonal blocks   = false
+
+  # Print, per cycle, the CG iterations needed to solve each primal block with
+  # its AMG preconditioner alone. Flat counts under refinement == h-independent
+  # V-cycle. Useful to tell "bad AMG" apart from "bad preconditioner design".
+  # set Probe AMG block quality            = false
+
+  # Weight w of the mass term in the immersed Riesz block B2 = (A2 + w*M)^{-1},
+  # which regularizes the rigid-body kernel of A2. Non-positive => automatic,
+  # w = c_M_modulus / diam(Omega2)^2 = c_M. Do NOT set it proportional to the
+  # jump (see header).
+  set Immersed block mass weight         = -1
+  set Riesz weights                      = scalar analogue#harmonic
+
+
+  set FE degree background               = 1
+  set FE degree immersed                 = 1
+  set Homogeneous Dirichlet boundary ids = 0#, 1, 2, 3, 4, 5
+  set Output directory                   = out_elasticity_3D
+
+  # Check the constraint residual and the condition number of C*Ct.
+  set Perform sanity checks              = true
+
+  subsection Grid generation
+    set Background grid generator           = hyper_cube
+    set Background grid generator arguments = -1.: 1.: true
+    set Immersed grid generator             = hyper_cube
+    set Immersed grid generator arguments   = -0.24: 0.44: true
+  end
+
+  subsection Refinement and remeshing
+    # Background Omega and immersed Omega2 are both refined globally by one
+    # level at every cycle, so the MINRES counts below should stay (essentially)
+    # constant -> mesh independence of the Riesz preconditioner.
+    #
+    # The DLM coupling is inf-sup stable only if the immersed (multiplier) grid
+    # is sufficiently COARSER than the background one; vector-valued spaces make
+    # this tighter than in the scalar case, hence the low immersed refinement.
+    set Initial background refinement = 3#7
+    set Initial immersed refinement   = 1#5
+    set Refinemented cycles           = 5#1
+  end
+
+  # ---- Outer Krylov solver (MINRES) ----
+  subsection Outer solver control
+    set Log frequency = 1
+    set Log history   = true
+    set Log result    = true
+    set Max steps     = 2000
+    set Reduction     = 1.e-6
+    set Tolerance     = 1.e-9
+  end
+
+  # ---- AMG settings for the primal diagonal blocks of the Riesz
+  # preconditioner. Effective only when
+  # "Use direct solver for diagonal blocks = false". Both blocks additionally
+  # receive the RIGID-BODY MODES as AMG near-null space AND ML's
+  # "PDE equations" = dim (done in the code, not parameters); deal.II's
+  # AdditionalData never sets the latter and ML then defaults to 1, which makes
+  # it aggregate single DoFs instead of dim-sized nodal blocks.
+  subsection AMG background block (A1)
+    set Number of cycles      = 5
+    set Smoother sweeps       = 3
+    set Aggregation threshold = 1e-3
+    # "Chebyshev" (default) or "symmetric Gauss-Seidel".
+    set Smoother type         = Chebyshev
+  end
+
+  subsection AMG immersed block (A2 + c*M)
+    set Number of cycles      = 5
+    set Smoother sweeps       = 3
+    set Aggregation threshold = 1e-3
+    set Smoother type         = Chebyshev
+  end
+
+  # Inner CG tolerance, used only when "Use inner CG for diagonal blocks" is
+  # true. Tightening Reduction below 1e-8 changes nothing (the blocks are
+  # already effectively exact at that point).
+  # subsection Inner solver control
+  #   set Log history = false
+  #   set Log result  = false
+  #   set Max steps   = 200
+  #   set Reduction   = 1.e-8
+  #   set Tolerance   = 1.e-14
+  # end
+
+  # Vector-valued right-hand sides: f_1 = f on Omega, f_2 - f the jump source
+  # on Omega2. One expression per component, separated by ";".
+  subsection Right hand side f_1
+    set Function constants  =
+    set Function expression = 0; 0; -1*(x>0.6)
+    set Variable names      = x,y,t
+  end
+
+  subsection Right hand side f_2 - f
+    set Function constants  =
+    set Function expression = 0; 0; 0
+    set Variable names      = x,y,t
+  end
+
+end

@@ -1,0 +1,153 @@
+# =====================================================================
+#  2D test case for immersed_elasticity_riesz_matrix_free.
+#
+#  Identical problem, discretisation and preconditioner to
+#  immersed_elasticity_riesz.prm -- the ONLY difference is how the
+#  operators are applied and how the diagonal Riesz blocks are inverted:
+#
+#     B = diag( A1^{-1}, (A2 + c_M*M)^{-1},
+#               M^{-1}(K_eff + c_M_modulus*M)M^{-1} )
+#
+#     A1, A2, M, K_eff + c_M_modulus*M  ->  matrix-free operator evaluation
+#     A1^{-1}, (A2 + c_M*M)^{-1} ->  matrix-free geometric multigrid V-cycles
+#     M^{-1}                     ->  fixed-degree Chebyshev polynomial
+#
+#  Nothing is assembled except the coupling matrix Ct, which is intrinsically
+#  non-matching and has no matrix-free counterpart.
+#
+#  With the automatic mass-inverse spectral interval (see that subsection below)
+#  the matrix-free GMG tracks the ideal preconditioner to within 0-2 iterations
+#  at every degree, so nothing is lost to the multigrid approximation.
+#
+#  Run from the build directory with:
+#     ./immersed_elasticity_riesz_matrix_free ../parameters/immersed_elasticity_riesz_mf.prm
+#     mpirun -np 4 ./immersed_elasticity_riesz_matrix_free ../parameters/immersed_elasticity_riesz_mf.prm
+#  This file is 2D only, since its right-hand sides have two components. For the
+#  3D instantiation, give them three and append a trailing "3" to the command.
+# =====================================================================
+subsection Immersed Elasticity Problem
+  set lambda background                  = 2
+  set mu background                      = 1
+  set lambda immersed                    = 20
+  set mu immersed                        = 10
+
+  set Coupling quadrature order          = 3
+
+  # Ignored here (nothing is assembled); accepted for prm compatibility.
+  set Export matrices for eigs-analysis  = false
+  set Use direct solver for diagonal blocks = false
+
+  # false -> block-diagonal Riesz preconditioner + MINRES.
+  # true  -> block upper-triangular + GMRES.
+  set Use block-triangular version with GMRES = false#true
+
+  # Non-positive => automatic, w = c_M / diam(Omega2)^2.
+  set Immersed block mass weight         = -1
+
+  # Matrix-free kernels are instantiated for degrees 1, 2 and 3. The two spaces
+  # may use different degrees: the fe_degree template parameter is hidden behind
+  # a dim-only interface and dispatched independently for each block.
+  set FE degree background               = 1#2
+  set FE degree immersed                 = 1#2
+
+  # Degree of the LAGRANGE MULTIPLIER space, an [FE_Q]^d of its own on the
+  # immersed mesh. 0 means "same as the immersed primal", which is the
+  # equal-order formulation: the constraint operator C_2 = <lambda, v_2> is then
+  # the square immersed mass matrix. Any other value makes C_2 genuinely
+  # RECTANGULAR (n_mult x n_immersed), applied matrix-free from a single
+  # MatrixFree holding both immersed DoFHandlers.
+  #
+  # B3 follows the multiplier space: it is M_L^{-1}(K_eff + c_M_modulus*M_L)M_L^{-1}
+  # with both factors assembled on Lambda, so it reduces exactly to the
+  # equal-order block when this is 0 (verified: identical iteration counts).
+  set FE degree multiplier               = 1
+
+  set Homogeneous Dirichlet boundary ids = 0
+  set Output directory                   = output_elasticity_riesz_mf
+
+  set Perform sanity checks              = true
+  set Riesz weights                      = scalar analogue#harmonic
+
+  # Debugging aid: assemble A1, A2, M, A2+c_M*M and K_eff+c_M_modulus*M once per
+  # cycle and compare their vmult against the matrix-free evaluation. On these affine
+  # grids the matrix-free rule (degree+1 points/direction) is exact for all five
+  # forms, so the agreement must be to round-off. Allocates exactly the matrices
+  # this program exists to avoid -- keep false for production runs.
+  set Verify matrix-free operators       = false
+
+  subsection Grid generation
+    set Background grid generator           = hyper_cube
+    set Background grid generator arguments = -1: 1: true
+    set Immersed grid generator             = hyper_cube
+    set Immersed grid generator arguments   = -0.24: 0.44: true
+    # Rotation about the ORIGIN, to make the two grids non-matching. Note that
+    # a rigid rotation keeps every cell affine, which is why the matrix-free
+    # quadrature above is still exact on the immersed grid.
+    set Immersed grid rotation angle (degrees) = 30
+  end
+
+  subsection Refinement and remeshing
+    # Both grids are refined globally by one level per cycle. Each cycle rebuilds
+    # the whole coarsening sequence, so the number of GMG levels grows by one
+    # per cycle (printed as "GMG levels" at setup).
+    set Initial background refinement = 4#4
+    set Initial immersed refinement   = 1#2
+    set Refinemented cycles           = 8#7
+  end
+
+  subsection Outer solver control
+    set Log frequency = 1
+    set Log history   = true
+    set Log result    = true
+    set Max steps     = 2000
+    set Reduction     = 1.e-6
+    set Tolerance     = 1.e-9
+  end
+
+  # The settings that actually drive this program
+  #
+  # "Number of cycles" is the number of V-cycles per preconditioner application,
+  # applied as a STATIONARY iteration so that the block inverse stays a fixed
+  # linear SPD operator. 
+  #
+  # "Smoother sweeps" is the degree of the Chebyshev smoother, i.e. the number of
+  # smoothing steps per level (step-37 uses 5 with smoothing range 15).
+  # Level 0 is always solved essentially exactly by a Chebyshev polynomial whose
+  # degree is chosen from the eigenvalue estimate at setup time.
+  subsection GMG background block (A1)
+    set Number of cycles = 2
+    set Smoother sweeps  = 6
+    set Smoothing range  = 15
+  end
+
+  subsection GMG immersed block (A2 + c*M)
+    set Number of cycles = 2
+    set Smoother sweeps  = 6
+    set Smoothing range  = 15
+  end
+
+  # M^{-1} in the third Riesz block.
+  #
+  # "Smoothing range" BELOW 1 makes PreconditionChebyshev estimate BOTH extreme
+  # eigenvalues of D^{-1}M by Lanczos, instead of assuming the spectrum lies in
+  # [lambda_max/range, lambda_max]. That is what this block needs and it is the
+  # only P-ROBUST choice: unlike a smoother -- for which deal.II's advice of a
+  # range in [5,20] is meant -- this block must approximate the FULL inverse
+  subsection Immersed mass inverse (Chebyshev)
+    set Degree          = 10
+    set Smoothing range = 0      # < 1 => estimate both extreme eigenvalues
+  end
+
+  subsection Right hand side f_1
+    set Function constants  =
+    set Function expression = 0; -1*(x>0.6)
+    set Variable names      = x,y,t
+  end
+
+  subsection Right hand side f_2 - f
+    set Function constants  =
+    set Function expression = 0; 0
+    set Variable names      = x,y,t
+  end
+
+end
