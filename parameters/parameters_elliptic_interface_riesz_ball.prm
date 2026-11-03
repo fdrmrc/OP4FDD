@@ -1,0 +1,98 @@
+# =====================================================================
+#  2D test case for elliptic_interface_riesz
+#
+#  Fictitious-domain / distributed Lagrange multiplier formulation of a
+#  scalar elliptic interface problem (Boffi et al.), solved with a
+#  norm-based OPERATOR preconditioner in the Mardal-Winther framework:
+#  a block-diagonal Riesz-map preconditioner
+#        B = diag( A1^{-1}, (A2 + M)^{-1}, M^{-1}(A2+M)M^{-1} )
+#  applied with MINRES to the symmetric saddle-point system. The third
+#  block is the discrete H^{-1}(Omega2) Riesz map: the multiplier lambda
+#  lives in H^{-1} because the L^2 constraint is tested against H^1 fields.
+#  (Using the plain L^2 map M^{-1} makes the MINRES count grow like h^{-1}.)
+#
+#  Run from the build directory with:
+#     ./elliptic_interface_riesz ../parameters/parameters_elliptic_interface_riesz_ball.prm
+# =====================================================================
+subsection Elliptic Interface Problem
+  set Beta_1                             = 1
+  set Beta_2                             = 1e5
+
+  # If true, export the sparse blocks A1, A2, M, Ct (MatrixMarket .mtx) plus a
+  # meta_<cycle>.txt to the output directory, one set per refinement cycle. The
+  # spectrum / condition number of the preconditioned operator B*A is then
+  # computed in Python. Keep this false for
+  # large solver runs (the matrices get big); enable it on coarse meshes.
+  set Export matrices for eigs-analysis  = false
+
+  # Invert the primal diagonal blocks A1 and (A2+M) exactly with UMFPACK instead
+  # of a single AMG V-cycle. Exact SPD blocks keep MINRES valid and make the
+  # outer count robust (fewer iterations), but the direct factorization is not
+  # scalable. Handy to isolate preconditioner quality from AMG-cycle quality.
+  set Use direct solver for diagonal blocks = false#true
+  set FE degree background               = 1
+  set FE degree immersed                 = 1
+  set Homogeneous Dirichlet boundary ids = 0, 1, 2, 3
+  set Output directory                   = output_riesz
+
+  # Solver-robustness test: no analytical solution, just report the
+  # MINRES outer-iteration counts across a sequence of refinements.
+  set Perform convergence study          = false
+
+  # Check the constraint residual and the condition number of C*C^T.
+  set Perform sanity checks              = true
+
+  subsection Grid generation
+    set Background grid generator           = hyper_cube
+    set Background grid generator arguments = -1: 1: true
+    set Immersed grid generator             = hyper_ball_balanced
+    set Immersed grid generator arguments   = 0.,0. : 0.3
+  end
+
+  subsection Refinement and remeshing
+    # Background Omega and immersed Omega2 are both refined globally by one
+    # level at every cycle, so the pair of iteration counts below should stay
+    # (essentially) constant -> mesh independence of the Riesz preconditioner.
+    set Initial background refinement = 6#5
+    set Initial immersed refinement   = 0#2
+    set Refinemented cycles           = 6#7
+  end
+
+  # ---- Outer Krylov solver (MINRES) ----
+  subsection Outer solver control
+    set Log frequency = 1
+    set Log history   = true
+    set Log result    = true
+    set Max steps     = 2000
+    set Reduction     = 1.e-6#1e-20
+    set Tolerance     = 1.e-9
+  end
+
+  # ---- AMG settings for the primal diagonal blocks of the Riesz preconditioner.
+  # Effective only when "Use direct solver for diagonal blocks = false". ----
+  subsection AMG background block (A1)
+    set Number of cycles      = 3
+    set Smoother sweeps       = 3
+    set Aggregation threshold = 1e-2
+  end
+
+  subsection AMG immersed block (A2 + M)
+    set Number of cycles      = 3
+    set Smoother sweeps       = 3
+    set Aggregation threshold = 1e-2
+  end
+
+  # Right-hand sides: f_1 = f on Omega, f_2 - f the jump source on Omega2.
+  subsection Right hand side f_1
+    set Function constants  =
+    set Function expression = 1
+    set Variable names      = x,y,t
+  end
+
+  subsection Right hand side f_2 - f
+    set Function constants  =
+    set Function expression = 1
+    set Variable names      = x,y,t
+  end
+
+end

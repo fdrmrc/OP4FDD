@@ -1,0 +1,93 @@
+# =====================================================================
+#  3D test case for elliptic_interface_riesz
+#
+#  Same norm-based OPERATOR (Riesz-map) preconditioner as the 2D case,
+#        B = diag( A1^{-1}, (A2 + M)^{-1}, c*M^{-1}(K2+M)M^{-1} )
+#  applied with MINRES, but now on a 3D fictitious-domain configuration:
+#  an immersed cube Omega2 inside the background cube Omega = (-1,1)^3.
+#
+#  IMPORTANT: the space dimension is a template parameter, selected on the
+#  command line (2nd argument). Run from the build directory with:
+#     ./elliptic_interface_riesz ../parameters/parameters_elliptic_interface_riesz_3d.prm 3
+#  (the trailing "3" is required; without it the program runs in 2D).
+#
+#  MESH-RATIO REQUIREMENT: the DLM coupling is inf-sup stable only if the
+#  immersed (multiplier) grid is sufficiently COARSER than the background grid.
+#  In 3D this is more restrictive than in 2D: with an immersed-finer ratio the
+#  MINRES count blows up (e.g. 230, 673, 984), whereas the background-finer
+#  ratio below (h_bg/h_im ~ 0.43) gives bounded counts (~48, 56, 63).
+# =====================================================================
+subsection Elliptic Interface Problem
+  set Beta_1                             = 1
+  set Beta_2                             = 1e3
+  set Export matrices for eigs-analysis  = false
+
+  # Invert the primal diagonal blocks A1 and (A2+M) exactly with UMFPACK instead
+  # of a single AMG V-cycle. Exact SPD blocks keep MINRES valid and make the
+  # outer count robust; set true to recover bounded iterations at extreme
+  # mesh+jump (at the cost of a non-scalable direct factorization).
+  set Use direct solver for diagonal blocks = false #true
+  set FE degree background               = 1
+  set FE degree immersed                 = 1
+
+  # A 3D hyper_cube (colorize=true) has 6 boundary ids: 0..5.
+  set Homogeneous Dirichlet boundary ids = 0, 1, 2, 3, 4, 5
+  set Output directory                   = output_riesz_3d
+
+  set Perform convergence study          = false
+  set Perform sanity checks              = true
+
+  subsection Grid generation
+    set Background grid generator           = hyper_cube
+    set Background grid generator arguments = -1.: 1.: true
+    set Immersed grid generator             = hyper_cube
+    set Immersed grid generator arguments   = -0.14: 0.44: true
+  end
+
+  subsection Refinement and remeshing
+    # 3D grows fast (8x cells per refinement), so we keep the study short.
+    # Immersed grid kept coarser than background (see mesh-ratio note above).
+    # Background DoFs: ~4913 -> ~35937 -> ~274625 across the three cycles;
+    # immersed DoFs:   ~27   -> ~125   -> ~729.
+    set Initial background refinement = 3
+    set Initial immersed refinement   = 0
+    set Refinemented cycles           = 5
+  end
+
+  subsection Outer solver control
+    set Log frequency = 1
+    set Log history   = true
+    set Log result    = true
+    set Max steps     = 2000
+    set Reduction     = 1e-20#1.e-6
+    set Tolerance     = 1e-9#1.e-12
+  end
+
+  # ---- AMG settings for the primal diagonal blocks of the Riesz preconditioner.
+  # Effective only when "Use direct solver for diagonal blocks = false". In 3D a
+  # stronger cycle often helps (e.g. Number of cycles = 2-3, Smoother sweeps = 3). ----
+  subsection AMG background block (A1)
+    set Number of cycles      = 1
+    set Smoother sweeps       = 3
+    set Aggregation threshold = 1e-2
+  end
+
+  subsection AMG immersed block (A2 + M)
+    set Number of cycles      = 1
+    set Smoother sweeps       = 3
+    set Aggregation threshold = 1e-2
+  end
+
+  subsection Right hand side f_1
+    set Function constants  =
+    set Function expression = 1
+    set Variable names      = x,y,z
+  end
+
+  subsection Right hand side f_2 - f
+    set Function constants  =
+    set Function expression = 1
+    set Variable names      = x,y,z
+  end
+
+end

@@ -1,0 +1,166 @@
+# =====================================================================
+#  2D test case for immersed_elasticity_riesz_mpi
+#
+#  Fictitious-domain / distributed Lagrange multiplier formulation of an
+#  immersed LINEAR ELASTICITY interface problem, solved with a norm-based
+#  OPERATOR preconditioner in the Mardal-Winther framework: a block-diagonal
+#  Riesz-map preconditioner
+#
+#     B = diag( A1^{-1}, (A2 + c_M*M)^{-1},
+#               M^{-1}(K_eff + c_M_modulus*M)M^{-1} )
+#
+#  applied with MINRES to the symmetric saddle-point system. Here
+#     A1      = elasticity form on Omega  with (lambda_1, mu_1)
+#     A2      = elasticity form on Omega2 with the JUMP (d_lam, d_mu)
+#     K_eff   = elasticity form on Omega2 with the per-coefficient HARMONIC
+#               MEANS  lam_eff = lam_1*d_lam/(lam_1+d_lam),
+#                      mu_eff  = mu_1 *d_mu /(mu_1 +d_mu )
+#     c_M_modulus = 2*mu_eff + lam_eff
+#     c_M         = c_M_modulus / diam(Omega2)^2
+#  The third block is the discrete H^{-1}(Omega2) Riesz map: the multiplier
+#  lives in H^{-1} because the L^2 constraint is tested against [H^1]^d fields.
+#  This reduces exactly to the scalar formula c = beta_1*delta/(beta_1+delta)
+#  of elliptic_interface_riesz.cc when lambda and mu jump proportionally.
+#
+#  IMPORTANT: the mass weight c_M regularizing the rigid-body kernel of A2 in
+#  the second block must NOT scale with the jump -- c_M_modulus saturates at the
+#  BACKGROUND modulus 2*mu_1 + lambda_1. Using the jump modulus 2*d_mu + d_lam
+#  instead degrades kappa(B*A) from ~2.6 to ~2.1e3 (measured with the exact
+#  Schur complement at jump 1e4) and destroys jump robustness.
+#
+#  Measured 2D behaviour with exact (direct) diagonal blocks -- MINRES counts
+#  are bounded under refinement AND saturate in the jump:
+#     jump 1e1 -> 27 32 36 39 39      jump 1e6 -> 28 34 40 44 45
+#     jump 1e2 -> 28 35 41 43 45      jump 1e8 -> 28 34 40 44 45
+#     jump 1e4 -> 28 34 40 44 45      kappa(B*A) ~ 12.9, 13.0, 14.7
+#
+#  Run from the build directory with:
+#     mpirun -np <N> ./immersed_elasticity_riesz_mpi ../parameters/parameters_immersed_elasticity_riesz.prm
+#  (append a trailing "3" to run the 3D instantiation instead).
+# =====================================================================
+subsection Immersed Elasticity Problem
+  # Lame parameters. The immersed values must be >= the background ones; the
+  # jump (lambda_2 - lambda_1, mu_2 - mu_1) is what drives the interface
+  # problem.
+  set lambda background                  = 2
+  set mu background                      = 1
+  set lambda immersed                    = 2000000
+  set mu immersed                        = 1000000
+
+  set Coupling quadrature order          = 3
+
+  # Not implemented in immersed_elasticity_riesz_mpi: declared, but ignored.
+  set Export matrices for eigs-analysis  = false
+
+  # Invert the primal diagonal blocks A1 and (A2 + c_M*M) exactly with
+  # MUMPS instead of AMG V-cycles. Exact SPD blocks keep MINRES valid
+  # and show the quality of the *ideal* operator preconditioner, isolated from
+  # the AMG-cycle quality. Set to false for the scalable (AMG) variant.
+  set Use direct solver for diagonal blocks = true#false
+
+  # If true, use the block UPPER-TRIANGULAR Riesz preconditioner with FGMRES
+  # instead of the block-diagonal one with MINRES. Same three blocks, plus the
+  # coupling terms Ct and M, applied by back-substitution (multiplier block
+  # first, then the primal ones). That makes the preconditioner non-symmetric,
+  # which is precisely why MINRES is no longer admissible and FGMRES is used.
+  set Use block-triangular version with FGMRES = false#true
+
+  # Weight w of the mass term in the immersed Riesz block B2 = (A2 + w*M)^{-1},
+  # which regularizes the rigid-body kernel of A2. Non-positive => automatic,
+  # w = c_M_modulus / diam(Omega2)^2 = c_M. Do NOT set it proportional to the
+  # jump (see header).
+  set Immersed block mass weight         = -1
+
+  set FE degree background               = 1
+  set FE degree immersed                 = 1
+  set Homogeneous Dirichlet boundary ids = 0
+  set Output directory                   = output_elasticity_riesz
+
+  # Check the constraint residual and the condition number of C*Ct.
+  set Perform sanity checks              = true
+
+  subsection Grid generation
+    set Background grid generator           = hyper_cube
+    set Background grid generator arguments = -1: 1: true
+    set Immersed grid generator             = hyper_cube#hyper_ball_balanced
+    set Immersed grid generator arguments   = -0.24: 0.44: true#0.,0. : 0.3
+    # Rotation about the ORIGIN, to make the two grids non-matching. Was
+    # hardcoded to 30 degrees (2D) before it became a parameter.
+    set Immersed grid rotation angle (degrees) = 30
+  end
+
+  subsection Refinement and remeshing
+    # Background Omega and immersed Omega2 are both refined globally by one
+    # level at every cycle, so the MINRES counts below should stay (essentially)
+    # constant -> mesh independence of the Riesz preconditioner.
+    #
+    # The DLM coupling is inf-sup stable only if the immersed (multiplier) grid
+    # is sufficiently COARSER than the background one; vector-valued spaces make
+    # this tighter than in the scalar case, hence the low immersed refinement.
+    set Initial background refinement = 4#6
+    set Initial immersed refinement   = 2#0
+    set Refinemented cycles           = 7#6
+  end
+
+  # ---- Outer Krylov solver (MINRES) ----
+  subsection Outer solver control
+    set Log frequency = 1
+    set Log history   = true
+    set Log result    = true
+    set Max steps     = 2000
+    set Reduction     = 1.e-6
+    set Tolerance     = 1.e-9
+  end
+
+  # ---- AMG settings for the primal diagonal blocks of the Riesz
+  # preconditioner. Effective only when
+  # "Use direct solver for diagonal blocks = false". Both blocks additionally
+  # receive the RIGID-BODY MODES as AMG near-null space AND ML's
+  # "PDE equations" = dim (done in the code, not parameters); deal.II's
+  # AdditionalData never sets the latter and ML then defaults to 1, which makes
+  # it aggregate single DoFs instead of dim-sized nodal blocks.
+  #
+  # "Number of cycles" is the knob that matters for mesh independence. Measured
+  # over 6 levels (bg DoFs 578 -> 526338), MINRES counts:
+  #     ideal (direct blocks)   40 42 44 46 48 48   <- plateaus
+  #     n_cycles = 1            40 50 56 60 67 70   <- still creeping
+  #     n_cycles = 2            40 46 50 51 55 56   <- nearly flat
+  #     n_cycles = 3            40 45 47 48 52 52   <- plateaus, +4 over ideal
+  # A single V-cycle is simply not a good enough approximation of A1^{-1} here
+  # (standalone CG-with-AMG on A1 needs 8,10,11,13 iterations as h -> 0), and
+  # tuning the smoother/threshold/W-cycle does not remove that drift. Three
+  # V-cycles do. The bottleneck is the BACKGROUND block: raising only the
+  # immersed block's cycles changes nothing.
+  #
+  # Cross-check (measured once, not an option here): replacing the V-cycles by
+  # a CG solve iterated to 1e-8 -- i.e. an essentially exact Riesz map -- gives
+  # the same counts as n_cycles = 3, so three V-cycles are already near-exact.
+  subsection AMG background block (A1)
+    set Number of cycles      = 3
+    set Smoother sweeps       = 3
+    set Aggregation threshold = 1e-3
+    set Smoother type         = Chebyshev
+  end
+
+  subsection AMG immersed block (A2 + c*M)
+    set Number of cycles      = 3
+    set Smoother sweeps       = 3
+    set Aggregation threshold = 1e-3
+    set Smoother type         = Chebyshev
+  end
+
+  # Vector-valued right-hand sides: f_1 = f on Omega, f_2 - f the jump source
+  # on Omega2. One expression per component, separated by ";".
+  subsection Right hand side f_1
+    set Function constants  =
+    set Function expression = 0; -1*(x>0.6)
+    set Variable names      = x,y,t
+  end
+
+  subsection Right hand side f_2 - f
+    set Function constants  =
+    set Function expression = 0; 0;
+    set Variable names      = x,y,t
+  end
+
+end
