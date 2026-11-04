@@ -1,8 +1,8 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="doc/logo/op4fdd-banner-dark.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="doc/logo/op4fdd-banner-dark-bricolage.svg">
     <img alt="OP4FDD — Operator Preconditioning for Fictitious Domain Discretizations"
-         src="doc/logo/op4fdd-banner-light.svg" width="520">
+         src="doc/logo/op4fdd-banner-light-bricolage.svg" width="520">
   </picture>
 <!-- 
   <p>
