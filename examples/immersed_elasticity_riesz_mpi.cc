@@ -1,7 +1,7 @@
 // =====================================================================
 //  MPI-parallel fictitious-domain / distributed Lagrange multiplier solver for
 //  an immersed linear elasticity interface problem, with the block-diagonal
-//  Riesz-map (Mardal-Winther) preconditioner of riesz_preconditioners.h applied
+//  Riesz-map preconditioner of riesz_preconditioners.h applied
 //  with MINRES:
 //
 //     [ A1    0    C^T ] [u ]   [f1]
@@ -13,11 +13,8 @@
 //
 //  PARALLEL DESIGN
 //  ---------------
-//  * Background Omega : parallel::distributed::Triangulation (p4est).
-//  * Immersed Omega2  : parallel::shared::Triangulation, built WITHOUT
-//    artificial cells. Every rank therefore stores the whole immersed mesh
-//    while the immersed DoFs are still partitioned. This is required by the
-//    non-matching coupling below, and is cheap because Omega2 is small.
+//  * Background Omega and immersed Omega2: parallel::distributed::Triangulation
+//    (p4est), so no rank stores either mesh in full.
 //  * Linear algebra   : Trilinos (TrilinosWrappers::MPI).
 //  * Exact block solves: dealii::SparseDirectMUMPS (the native wrapper in
 //    <deal.II/lac/sparse_direct.h>, guarded by DEAL_II_WITH_MUMPS -- not to be
@@ -29,15 +26,7 @@
 //    blocks it is applied to (A1, A2+c_M*M, M) are SPD, so it is configured
 //    symmetric + positive definite.
 //
-//  WHY THIS TRIANGULATION COMBINATION IS THE RIGHT ONE.
-//  NonMatching::create_coupling_{sparsity_pattern,mass_matrix} assert that the
-//  IMMERSED triangulation is not parallel::distributed, but they do support a
-//  parallel BACKGROUND: internally `qpoints_over_locally_owned_cells` keeps
-//  only those immersed cells whose bounding box overlaps a locally owned
-//  background cell, and the assembly loop then guards every contribution with
-//  `if (ocell->is_locally_owned())`. So each background cell is integrated
-//  exactly once globally, and no particle machinery is needed.
-//
+//  BOTH GRIDS ARE parallel::distributed, using particles for the coupling.
 //  Run with:
 //     mpirun -np <N> ./immersed_elasticity_riesz_mpi <file.prm> [dim]
 // =====================================================================
@@ -53,12 +42,12 @@
 #include <deal.II/base/parameter_acceptor.h>
 #include <deal.II/base/parameter_handler.h>
 #include <deal.II/base/parsed_function.h>
+#include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/symmetric_tensor.h>
 #include <deal.II/base/timer.h>
 #include <deal.II/base/types.h>
 #include <deal.II/base/utilities.h>
 
-#include <deal.II/distributed/shared_tria.h>
 #include <deal.II/distributed/tria.h>
 
 #include <deal.II/dofs/dof_handler.h>
@@ -81,10 +70,12 @@
 #include <deal.II/lac/trilinos_precondition.h>
 #include <deal.II/lac/trilinos_sparse_matrix.h>
 #include <deal.II/lac/trilinos_vector.h>
-#include <deal.II/non_matching/coupling.h>
 #include <deal.II/numerics/data_out.h>
+#include <deal.II/numerics/rtree.h>
 #include <deal.II/numerics/vector_tools.h>
+#include <deal.II/particles/particle_handler.h>
 
+#include <algorithm>
 #include <cmath>
 #include <exception>
 #include <filesystem>
@@ -104,8 +95,8 @@ using VectorType = TrilinosWrappers::MPI::Vector;
 using BlockVectorType = TrilinosWrappers::MPI::BlockVector;
 
 // ---------------------------------------------------------------------------
-// Parameters. immersed_elasticity_riesz_matrix_free declares all of them too, so
-// that one .prm drives both binaries.
+// Parameters. immersed_elasticity_riesz_matrix_free declares all of them too,
+// so that one .prm drives both binaries.
 // ---------------------------------------------------------------------------
 template <int dim> class ProblemParameters : public ParameterAcceptor {
 public:
@@ -189,12 +180,12 @@ ProblemParameters<dim>::ProblemParameters()
                 "Invert the primal diagonal blocks A1 and (A2 + c_M*M) exactly "
                 "with the distributed sparse direct solver MUMPS instead of "
                 "AMG V-cycles.");
-  add_parameter(
-      "Use block-triangular version with FGMRES", use_block_triangular_fgmres,
-      "Use the block upper-triangular Riesz preconditioner with "
-      "FGMRES instead of the block-diagonal one with MINRES. The "
-      "triangular variant keeps the same three blocks but adds the "
-      "coupling terms, which makes it non-symmetric -- hence FGMRES.");
+  add_parameter("Use block-triangular version with GMRES",
+                use_block_triangular_fgmres,
+                "Use the block upper-triangular Riesz preconditioner with "
+                "GMRES instead of the block-diagonal one with MINRES. The "
+                "triangular variant keeps the same three blocks but adds the "
+                "coupling terms, which makes it non-symmetric -- hence GMRES.");
   add_parameter("Immersed block mass weight", immersed_block_mass_weight,
                 "Weight w of the mass term in B2 = (A2 + w*M)^{-1}. "
                 "Non-positive selects the default w = c_M.");
@@ -410,7 +401,7 @@ private:
   double c_M_modulus, c_M = 0.;
 
   parallel::distributed::Triangulation<dim> tria_bg;
-  parallel::shared::Triangulation<dim> tria_fg;
+  parallel::distributed::Triangulation<dim> tria_fg;
 
   MappingQ1<dim> mapping;
 
@@ -439,11 +430,7 @@ ImmersedElasticityDLMParallel<dim>::ImmersedElasticityDLMParallel(
     const ProblemParameters<dim> &prm)
     : parameters(prm), mpi_communicator(MPI_COMM_WORLD),
       pcout(std::cout, Utilities::MPI::this_mpi_process(mpi_communicator) == 0),
-      tria_bg(mpi_communicator),
-      // No artificial cells: the coupling loops over ALL immersed cells on
-      // every rank (only the background side is distributed).
-      tria_fg(mpi_communicator, Triangulation<dim>::none,
-              /*allow_artificial_cells=*/false),
+      tria_bg(mpi_communicator), tria_fg(mpi_communicator),
       fe_bg(FE_Q<dim>(parameters.background_space_finite_element_degree), dim),
       fe_fg(FE_Q<dim>(parameters.immersed_space_finite_element_degree), dim),
       dof_handler_bg(tria_bg), dof_handler_fg(tria_fg),
@@ -498,10 +485,22 @@ template <int dim> void ImmersedElasticityDLMParallel<dim>::generate_grids() {
       parameters.arguments_for_background_grid);
   tria_bg.refine_global(parameters.initial_background_refinement);
 
+  // p4est never separates the children of one cell: deal.II always partitions
+  // with "prepare coarsening", and no setting turns that off. A single-cell
+  // generator refined once would therefore stay entirely on one rank, leaving
+  // the others without immersed DoFs. So the initial refinement is done on a
+  // serial copy, whose active cells become the coarse cells of tria_fg and can
+  // be assigned to ranks one by one. flatten_triangulation() copies the
+  // manifold ids but not the manifolds.
+  Triangulation<dim> serial_tria_fg;
   GridGenerator::generate_from_name_and_arguments(
-      tria_fg, parameters.name_of_immersed_grid,
+      serial_tria_fg, parameters.name_of_immersed_grid,
       parameters.arguments_for_immersed_grid);
-  tria_fg.refine_global(parameters.initial_immersed_refinement);
+  serial_tria_fg.refine_global(parameters.initial_immersed_refinement);
+  GridGenerator::flatten_triangulation(serial_tria_fg, tria_fg);
+  for (const types::manifold_id id : serial_tria_fg.get_manifold_ids())
+    if (id != numbers::flat_manifold_id)
+      tria_fg.set_manifold(id, serial_tria_fg.get_manifold(id));
 
   const double rotation_angle =
       parameters.immersed_rotation_angle_deg * numbers::PI / 180.;
@@ -582,24 +581,189 @@ template <int dim> void ImmersedElasticityDLMParallel<dim>::system_setup() {
         << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// Particle-based assembly of the coupling matrix Ct, entry
+//
+//     Ct(i,j) = int_{Omega2} phi_i^{bg} . phi_j^{imm} ,
+//
+// evaluated with a quadrature rule on the IMMERSED cells. One particle is
+// placed at every immersed quadrature point and carries, as properties,
+// everything the background side needs to close the integral without ever
+// looking the immersed cell up again:
+//
+//     [0]                            JxW of the immersed cell
+//     [1              .. n]          immersed scalar shape values at that point
+//     [1 +   n        .. 2n]         immersed global dof indices
+//     [1 + 2*n        .. 3n]         immersed dof components
+//
+// (FESystem-of-FE_Q is primitive, so every shape function has a single nonzero
+// component and the vector dot product collapses to a scalar product gated on
+// the components matching -- the same reduction NonMatching::
+// create_coupling_mass_matrix performs with its two default ComponentMasks.)
+//
+// The immersed dof indices of a particle are in general not locally relevant on
+// the rank that receives it. That is fine here because constraints_fg is empty:
+// AffineConstraints::is_constrained() returns false without looking them up.
+// ---------------------------------------------------------------------------
 template <int dim> void ImmersedElasticityDLMParallel<dim>::setup_coupling() {
-  TimerOutput::Scope t(computing_timer, "Coupling setup");
+  TimerOutput::Scope t(computing_timer, "Coupling setup (particles)");
 
-  const QGauss<dim> quad(parameters.coupling_quadrature_order);
+  const unsigned int n_bg_dofs = fe_bg.n_dofs_per_cell();
+  const unsigned int n_fg_dofs = fe_fg.n_dofs_per_cell();
+  const unsigned int n_props = 1 + 3 * n_fg_dofs;
 
+  // one particle per immersed quadrature point
+  Particles::ParticleHandler<dim> particles;
+  {
+    std::vector<BoundingBox<dim>> all_local_boxes;
+    all_local_boxes.reserve(tria_bg.n_locally_owned_active_cells());
+    for (const auto &cell : tria_bg.active_cell_iterators())
+      if (cell->is_locally_owned())
+        all_local_boxes.emplace_back(cell->bounding_box());
+    const auto tree = pack_rtree(all_local_boxes);
+    const auto local_boxes = extract_rtree_level(tree, 2);
+    const auto global_boxes =
+        Utilities::MPI::all_gather(mpi_communicator, local_boxes);
+
+    particles.initialize(tria_bg, mapping, n_props);
+
+    const QGauss<dim> quad(parameters.coupling_quadrature_order);
+    FEValues<dim> fe_v_fg(mapping, fe_fg, quad,
+                          update_values | update_quadrature_points |
+                              update_JxW_values);
+
+    std::vector<Point<dim>> points;
+    std::vector<std::vector<double>> props;
+    std::vector<types::global_dof_index> fg_ldi(n_fg_dofs);
+    for (const auto &cell : dof_handler_fg.active_cell_iterators())
+      if (cell->is_locally_owned()) {
+        fe_v_fg.reinit(cell);
+        cell->get_dof_indices(fg_ldi);
+        const auto &qpts = fe_v_fg.get_quadrature_points();
+        for (unsigned int q = 0; q < qpts.size(); ++q) {
+          points.push_back(qpts[q]);
+          std::vector<double> p(n_props, 0.);
+          p[0] = fe_v_fg.JxW(q);
+          for (unsigned int i = 0; i < n_fg_dofs; ++i) {
+            p[1 + i] = fe_v_fg.shape_value(i, q);
+            p[1 + n_fg_dofs + i] = static_cast<double>(fg_ldi[i]);
+            p[1 + 2 * n_fg_dofs + i] =
+                static_cast<double>(fe_fg.system_to_component_index(i).first);
+          }
+          props.push_back(std::move(p));
+        }
+      }
+    particles.insert_global_particles(points, global_boxes, props);
+  }
+  pcout << "Inserted " << particles.n_global_particles()
+        << " coupling particles." << std::endl;
+
+  // Cache the background dof components once.
+  std::vector<unsigned int> bg_comp(n_bg_dofs);
+  for (unsigned int i = 0; i < n_bg_dofs; ++i)
+    bg_comp[i] = fe_bg.system_to_component_index(i).first;
+
+  std::vector<types::global_dof_index> bg_ldi(n_bg_dofs);
+
+  // Collect, for one background cell, the sorted unique immersed columns its
+  // particles touch.
+  auto immersed_columns_of = [&](const auto &pic) {
+    std::vector<types::global_dof_index> cols;
+    for (const auto &p : pic) {
+      const auto &pp = p.get_properties();
+      for (unsigned int j = 0; j < n_fg_dofs; ++j)
+        cols.push_back(
+            static_cast<types::global_dof_index>(pp[1 + n_fg_dofs + j]));
+    }
+    std::sort(cols.begin(), cols.end());
+    cols.erase(std::unique(cols.begin(), cols.end()), cols.end());
+    return cols;
+  };
+
+  // sparsity pattern
+  // Rows are background dofs and every particle sits in a locally owned
+  // background cell, so relevant_bg covers every row that gets written.
   DynamicSparsityPattern dsp(dof_handler_bg.n_dofs(), dof_handler_fg.n_dofs(),
                              relevant_bg);
-  NonMatching::create_coupling_sparsity_pattern(
-      dof_handler_bg, dof_handler_fg, quad, dsp, constraints_bg,
-      ComponentMask(), ComponentMask(), mapping, mapping, constraints_fg);
+  {
+    auto particle = particles.begin();
+    while (particle != particles.end()) {
+      const auto &cell = particle->get_surrounding_cell();
+      typename DoFHandler<dim>::cell_iterator dh_cell(*cell, &dof_handler_bg);
+      dh_cell->get_dof_indices(bg_ldi);
+      const auto pic = particles.particles_in_cell(cell);
+      const auto fg_cols = immersed_columns_of(pic);
+      constraints_bg.add_entries_local_to_global(bg_ldi, constraints_fg,
+                                                 fg_cols, dsp);
+      particle = pic.end();
+    }
+  }
   SparsityTools::distribute_sparsity_pattern(dsp, owned_bg, mpi_communicator,
                                              relevant_bg);
-
   coupling_matrix.reinit(owned_bg, owned_fg, dsp, mpi_communicator);
-  NonMatching::create_coupling_mass_matrix(
-      dof_handler_bg, dof_handler_fg, quad, coupling_matrix, constraints_bg,
-      ComponentMask(), ComponentMask(), mapping, mapping, constraints_fg);
+
+  // ---- 3. values ----------------------------------------------------------
+  {
+    FullMatrix<double> local_C(n_bg_dofs, n_fg_dofs);
+    std::vector<types::global_dof_index> fg_cols(n_fg_dofs);
+    std::vector<double> bg_vals(n_bg_dofs);
+
+    auto particle = particles.begin();
+    while (particle != particles.end()) {
+      const auto &cell = particle->get_surrounding_cell();
+      typename DoFHandler<dim>::cell_iterator dh_cell(*cell, &dof_handler_bg);
+      dh_cell->get_dof_indices(bg_ldi);
+
+      const auto pic = particles.particles_in_cell(cell);
+      for (const auto &p : pic) {
+        const auto ref = p.get_reference_location();
+        const auto &pp = p.get_properties();
+        const double JxW = pp[0];
+
+        for (unsigned int i = 0; i < n_bg_dofs; ++i)
+          bg_vals[i] = fe_bg.shape_value(i, ref);
+        for (unsigned int j = 0; j < n_fg_dofs; ++j)
+          fg_cols[j] =
+              static_cast<types::global_dof_index>(pp[1 + n_fg_dofs + j]);
+
+        local_C = 0;
+        for (unsigned int i = 0; i < n_bg_dofs; ++i)
+          for (unsigned int j = 0; j < n_fg_dofs; ++j) {
+            const unsigned int c_imm =
+                static_cast<unsigned int>(pp[1 + 2 * n_fg_dofs + j]);
+            if (bg_comp[i] == c_imm)
+              local_C(i, j) = bg_vals[i] * pp[1 + j] * JxW;
+          }
+
+        constraints_bg.distribute_local_to_global(
+            local_C, bg_ldi, constraints_fg, fg_cols, coupling_matrix);
+      }
+      particle = pic.end();
+    }
+  }
   coupling_matrix.compress(VectorOperation::add);
+
+  if (parameters.do_sanity_checks) {
+    // Partition-of-unity check on the particle-assembled Ct. Summing every
+    // entry gives
+    //     sum_ij int_{Omega2} phi_i^{bg} . phi_j^{imm} = dim * |Omega2| ,
+    // since both bases are componentwise partitions of unity. This is the
+    // cheapest GLOBAL check that no coupling particle was lost, duplicated or
+    // attributed to the wrong rank -- the characteristic failure modes of a
+    // distributed particle assembly, and ones the iteration counts would not
+    // notice. (It assumes no constrained background dof has a nonzero row,
+    // i.e. Omega2 does not touch the Dirichlet boundary; those rows are zeroed
+    // by distribute_local_to_global and would show up as a deficit here.)
+    VectorType ones_fg(owned_fg, mpi_communicator);
+    VectorType row_sums_bg(owned_bg, mpi_communicator);
+    ones_fg = 1.;
+    coupling_matrix.vmult(row_sums_bg, ones_fg);
+    const double measured = row_sums_bg.mean_value() * row_sums_bg.size();
+    const double expected = dim * GridTools::volume(tria_fg, mapping);
+    pcout << "Sum of Ct entries " << measured << " vs dim*|Omega2| " << expected
+          << "  (relative error " << std::abs(measured - expected) / expected
+          << ")" << std::endl;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -619,12 +783,32 @@ template <int dim> void ImmersedElasticityDLMParallel<dim>::setup_coupling() {
 // **domain**, not of the mesh, so this is computed once the immersed grid
 // exists and does not change under refinement.
 //
-// GridTools::diameter is safe here: the immersed triangulation is
-// parallel::shared (all vertices are present on every rank), not
-// parallel::distributed, which is the case that function refuses to handle.
+// GridTools::diameter cannot be used because Omega2 is parallel::distributed:
+// it only sees the locally owned cells and would return a per-rank value -- its
+// guard against exactly that is a DEBUG-ONLY Assert, so in a release build it
+// would silently return the wrong weight. We reproduce its algorithm instead
+// (largest distance between two BOUNDARY vertices) with an all-gather, which is
+// O(h^{-(d-1)}) points and therefore cheap.
 // ---------------------------------------------------------------------------
 template <int dim> void ImmersedElasticityDLMParallel<dim>::set_mass_weight() {
-  const double diameter = GridTools::diameter(tria_fg);
+  std::vector<Point<dim>> local_boundary_vertices;
+  for (const auto &cell : tria_fg.active_cell_iterators())
+    if (cell->is_locally_owned())
+      for (const unsigned int f : cell->face_indices())
+        if (cell->face(f)->at_boundary())
+          for (const unsigned int v : cell->face(f)->vertex_indices())
+            local_boundary_vertices.push_back(cell->face(f)->vertex(v));
+
+  std::vector<Point<dim>> vertices;
+  for (const auto &chunk :
+       Utilities::MPI::all_gather(mpi_communicator, local_boundary_vertices))
+    vertices.insert(vertices.end(), chunk.begin(), chunk.end());
+
+  double diameter = 0.;
+  for (unsigned int i = 0; i < vertices.size(); ++i)
+    for (unsigned int j = i + 1; j < vertices.size(); ++j)
+      diameter = std::max(diameter, vertices[i].distance(vertices[j]));
+
   AssertThrow(diameter > 0.,
               ExcMessage("The immersed grid has zero diameter."));
 
@@ -672,6 +856,25 @@ template <int dim> void ImmersedElasticityDLMParallel<dim>::assemble() {
 template <int dim>
 unsigned int
 ImmersedElasticityDLMParallel<dim>::solve(const unsigned int ref_cycle) {
+  // Degenerate-partition guard. Neither ML nor MUMPS can cope with a matrix in
+  // which some rank owns no rows. In ML the null-space Epetra_MultiVector has
+  // zero local length there, ML warns ("no nullspace vector is specified") and
+  // then segfaults inside the aggregation. SparseDirectMUMPS::vmult() asks the
+  // empty set of owned rows for its first element. This happens for the small
+  // immersed block on coarse levels (tens of DoFs) once the rank count gets
+  // large. Let the code throw instead of segfaulting.
+  for (const DoFHandler<dim> *dof_handler : {&dof_handler_bg, &dof_handler_fg})
+    AssertThrow(
+        Utilities::MPI::min(dof_handler->locally_owned_dofs().n_elements(),
+                            mpi_communicator) > 0,
+        ExcMessage(
+            "This block has " + std::to_string(dof_handler->n_dofs()) +
+            " DoFs spread over " +
+            std::to_string(Utilities::MPI::n_mpi_processes(mpi_communicator)) +
+            " MPI ranks, and at least one rank owns none of them. Trilinos ML "
+            "and MUMPS both crash in that situation. Use fewer ranks, or start "
+            "from a finer mesh (raise 'Initial immersed refinement')."));
+
   TrilinosWrappers::PreconditionAMG amg_prec_A11, amg_prec_A22;
 
   // All three matrices handed to MUMPS are symmetric positive definite.
@@ -710,28 +913,6 @@ ImmersedElasticityDLMParallel<dim>::solve(const unsigned int ref_cycle) {
                          const bool higher_order_elements,
                          TrilinosWrappers::PreconditionAMG &amg_prec) {
       typename TrilinosWrappers::PreconditionAMG::AdditionalData data;
-
-      // Degenerate-partition guard. ML cannot cope with a matrix in which some
-      // rank owns no rows: the null-space Epetra_MultiVector has zero local
-      // length there, ML warns ("no nullspace vector is specified") and then
-      // segfaults inside the aggregation. This happens for the small immersed
-      // block on coarse levels (tens of DoFs) once the rank count gets large.
-      // Let the code throw instead of segfaulting.
-      const unsigned int min_local_dofs = Utilities::MPI::min(
-          dof_handler.locally_owned_dofs().n_elements(), mpi_communicator);
-      AssertThrow(
-          min_local_dofs > 0,
-          ExcMessage(
-              "This block has " + std::to_string(dof_handler.n_dofs()) +
-              " DoFs spread over " +
-              std::to_string(
-                  Utilities::MPI::n_mpi_processes(mpi_communicator)) +
-              " MPI ranks, and at least one rank owns none of them. Trilinos "
-              "ML "
-              "segfaults in that situation. Use fewer ranks, or start from a "
-              "finer mesh (raise 'Initial immersed refinement'), or switch on "
-              "'Use direct solver for diagonal blocks' (MUMPS handles empty "
-              "local ranges)."));
 
       data.constant_modes_values = DoFTools::extract_rigid_body_modes(
           mapping, dof_handler, ComponentMask());
@@ -799,7 +980,8 @@ ImmersedElasticityDLMParallel<dim>::solve(const unsigned int ref_cycle) {
           ? OP4FDD::vmult_of<VectorType>(direct_A22)
           : OP4FDD::vmult_of<VectorType>(amg_prec_A22);
   const auto M_inverse = OP4FDD::vmult_of<VectorType>(direct_M);
-  const auto Keff_plus_M = OP4FDD::vmult_of<VectorType>(stiffness_matrix_fg_eff);
+  const auto Keff_plus_M =
+      OP4FDD::vmult_of<VectorType>(stiffness_matrix_fg_eff);
 
   const OP4FDD::RieszPreconditioner<BlockVectorType> preconditioner(
       B1, B2, M_inverse, Keff_plus_M, system_rhs_block.block(2));
@@ -817,11 +999,12 @@ ImmersedElasticityDLMParallel<dim>::solve(const unsigned int ref_cycle) {
     system_solution_block = 0;
 
     if (parameters.use_block_triangular_fgmres) {
-      // FGMRES
-      typename SolverFGMRES<BlockVectorType>::AdditionalData data_fgmres;
-      data_fgmres.max_basis_size = 100;
-      SolverFGMRES<BlockVectorType> solver_fgmres(
-          parameters.outer_solver_control, data_fgmres);
+      // GMRES
+      typename SolverGMRES<BlockVectorType>::AdditionalData data_gmres;
+      data_gmres.max_basis_size = 100;
+      data_gmres.right_preconditioning = true;
+      SolverGMRES<BlockVectorType> solver_fgmres(
+          parameters.outer_solver_control, data_gmres);
       solver_fgmres.solve(system_operator, system_solution_block,
                           system_rhs_block, preconditioner_tri);
     } else {
@@ -862,7 +1045,7 @@ ImmersedElasticityDLMParallel<dim>::solve(const unsigned int ref_cycle) {
   convergence_table.add_value("DoF background", dof_handler_bg.n_dofs());
   convergence_table.add_value("DoF immersed", dof_handler_fg.n_dofs());
   convergence_table.add_value(parameters.use_block_triangular_fgmres
-                                  ? "Outer iterations (block-triangular FGMRES)"
+                                  ? "Outer iterations (block-triangular GMRES)"
                                   : "Outer iterations (MINRES)",
                               n_outer_iterations);
 

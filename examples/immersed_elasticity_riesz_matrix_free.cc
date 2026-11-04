@@ -1,8 +1,5 @@
 // =====================================================================
-//  MATRIX-FREE version of immersed_elasticity_riesz_mpi.cc.
-//
-//  Same problem, same discretisation and the SAME block-diagonal Riesz-map
-//  (Mardal-Winther) preconditioner:
+//  Matrix-free version of immersed_elasticity_riesz_mpi.cc.
 //
 //     [ A1    0    C^T ] [u ]   [f1]
 //     [ 0     A2  -M   ] [u2] = [f2]
@@ -12,25 +9,9 @@
 //               M_L^{-1}(K_eff + c_M_modulus*M_L)M_L^{-1} )
 //
 //  (the preconditioner itself is defined in riesz_preconditioners.h)
-//
-//  The multiplier has its OWN space Lambda = [FE_Q(p_mult)]^d on the immersed
-//  mesh ("FE degree multiplier"), so the constraint operator
-//  C_2(mu, v_2) = int_{Omega2} mu . v_2 is in general RECTANGULAR; it degenerates
-//  to the square immersed mass matrix exactly when p_mult = p_im, which is what
-//  "FE degree multiplier = 0" selects. B3 lives on Lambda accordingly: M_L is
-//  the multiplier mass matrix and K_eff the harmonic-mean elasticity form on
-//  Lambda.
-//
-//  but NOTHING is assembled any more except the coupling matrix Ct, which is
-//  intrinsically non-matching and has no matrix-free counterpart. A1, A2, M and
-//  K_eff + c_M_modulus*M are evaluated with deal.II's matrix-free framework, and
-//  the two primal Riesz blocks are inverted by matrix-free GEOMETRIC MULTIGRID.
-//
-//  It declares every parameter the baseline program declares, so the very same
-//  .prm file drives both binaries and the results can be compared line by line.
-//
+////
 //  ------------------------------------------------------------------------
-//  BOTH GRIDS ARE parallel::distributed, THANKS TO PARTICLES
+//  BOTH GRIDS ARE parallel::distributed, using particles for the coupling
 //  ------------------------------------------------------------------------
 //  NonMatching::create_coupling_mass_matrix cannot be used with a distributed
 //  IMMERSED grid: it loops over every immersed active cell and calls
@@ -54,11 +35,6 @@
 //  builds them (no construct_multigrid_hierarchy, no mesh-smoothing flag), so
 //  the comparison between the two programs stays honest.
 //
-//  ------------------------------------------------------------------------
-//  WHY EVERY PIECE OF B IS A FIXED LINEAR OPERATOR
-//  ------------------------------------------------------------------------
-//  MINRES is only valid for a preconditioner that is a fixed SPD *linear*
-//  operator. Three consequences, all deliberate:
 //
 //   * The requested number of V-cycles is applied as a STATIONARY iteration
 //     z <- z + V(b - Az), never as a Krylov solve. Then I - T_n A = (I - VA)^n,
@@ -179,14 +155,6 @@ struct GMGSettings {
   double smoothing_range = 15.;
 };
 
-// ---------------------------------------------------------------------------
-// Parameters. Every entry the baseline program declares is declared here too,
-// so that parameters_immersed_elasticity_riesz.prm can be fed to both binaries
-// unchanged. The ones that have no meaning without assembled matrices
-// ("Use direct solver for diagonal blocks", the two AMG subsections,
-// "Export matrices for eigs-analysis") are accepted and ignored, with a
-// warning.
-// ---------------------------------------------------------------------------
 template <int dim> class ProblemParameters : public ParameterAcceptor {
 public:
   ProblemParameters();
@@ -286,10 +254,10 @@ ProblemParameters<dim>::ProblemParameters()
                 "Ignored: the diagonal blocks are always inverted by "
                 "matrix-free geometric multigrid here. Accepted so that the "
                 "baseline parameter file can be reused unchanged.");
-  add_parameter("Use block-triangular version with FGMRES",
+  add_parameter("Use block-triangular version with GMRES",
                 use_block_triangular_fgmres,
                 "Use the block upper-triangular Riesz preconditioner with "
-                "FGMRES instead of the block-diagonal one with MINRES.");
+                "GMRES instead of the block-diagonal one with MINRES.");
   add_parameter("Immersed block mass weight", immersed_block_mass_weight,
                 "Weight w of the mass term in B2 = (A2 + w*M)^{-1}. "
                 "Non-positive selects the default w = c_M.");
@@ -762,7 +730,6 @@ void MatrixFreeBlock<dim, fe_degree>::setup(
           *dof_handlers[max_level], *mg, *transfer);
 }
 
-
 // n_cycles V-cycles applied as a STATIONARY iteration:  z <- z + V(b - Az).
 // The result is A^{-1}(I - (I - VA)^n), symmetric and positive definite for a
 // convergent symmetric V-cycle -- see the file header.
@@ -813,7 +780,7 @@ create_matrix_free_block(const unsigned int degree,
 }
 
 // ---------------------------------------------------------------------------
-// Right-hand side assembly. Deliberately still FEValues-based, with the
+// Right-hand side assembly. Still FEValues-based, with the
 // baseline's QGauss(2*degree+1): the load f_1 = -1*(x>0.6) is DISCONTINUOUS, so
 // a different quadrature rule would produce a different right-hand side and the
 // iteration counts would no longer be comparable with the assembled program.
@@ -924,7 +891,8 @@ void assemble_reference_matrix(const FiniteElement<dim> &fe,
 // primal, index 1 = multiplier) and the two actions are plain evaluations of
 // one field against the other:
 //
-//     (M u2)_j = int phi_j^{mult} . u2          (transpose: (M^T l)_i = int phi_i^{im} . l)
+//     (M u2)_j = int phi_j^{mult} . u2          (transpose: (M^T l)_i = int
+//     phi_i^{im} . l)
 //
 // The shared quadrature is QGauss(max(deg_im, deg_mult) + 1), which integrates
 // the product exactly on affine cells and reduces to the equal-order rule when
@@ -1084,8 +1052,8 @@ template <int dim, int deg_mult>
 class MultiplierRiesz : public MultiplierRieszBase<dim> {
 public:
   using OperatorType = ElasticityOperator<dim, deg_mult>;
-  using ChebyshevType =
-      PreconditionChebyshev<OperatorType, VectorType, DiagonalMatrix<VectorType>>;
+  using ChebyshevType = PreconditionChebyshev<OperatorType, VectorType,
+                                              DiagonalMatrix<VectorType>>;
 
   void setup(const Mapping<dim> &mapping, const DoFHandler<dim> &dh,
              const AffineConstraints<double> &constraints,
@@ -1246,8 +1214,8 @@ private:
   // DoFHandler, so it may differ from the immersed primal space.
   DoFHandler<dim> dof_handler_mult;
   AffineConstraints<double> constraints_mult;
-  std::unique_ptr<MultiplierCouplingBase<dim>> coupling;  // C_2
-  std::unique_ptr<MultiplierRieszBase<dim>> riesz_mult;   // B3
+  std::unique_ptr<MultiplierCouplingBase<dim>> coupling; // C_2
+  std::unique_ptr<MultiplierRieszBase<dim>> riesz_mult;  // B3
 
   CouplingMatrixType coupling_matrix; // Ct
 
@@ -1519,7 +1487,7 @@ template <int dim> void ImmersedElasticityDLMMatrixFree<dim>::setup_coupling() {
   const unsigned int n_mu_dofs = fe_mult.n_dofs_per_cell();
   const unsigned int n_props = 1 + 3 * n_mu_dofs;
 
-  // ---- 1. one particle per immersed quadrature point ----------------------
+  // one particle per immersed quadrature point
   Particles::ParticleHandler<dim> particles;
   {
     std::vector<BoundingBox<dim>> all_local_boxes;
@@ -1538,8 +1506,8 @@ template <int dim> void ImmersedElasticityDLMMatrixFree<dim>::setup_coupling() {
     // assembled Ct is the same matrix.
     const QGauss<dim> quad(parameters.coupling_quadrature_order);
     FEValues<dim> fe_v_mu(mapping, fe_mult, quad,
-                           update_values | update_quadrature_points |
-                               update_JxW_values);
+                          update_values | update_quadrature_points |
+                              update_JxW_values);
 
     std::vector<Point<dim>> points;
     std::vector<std::vector<double>> props;
@@ -1589,7 +1557,7 @@ template <int dim> void ImmersedElasticityDLMMatrixFree<dim>::setup_coupling() {
     return cols;
   };
 
-  // ---- 2. sparsity pattern ------------------------------------------------
+  // sparsity pattern.
   // Rows are background dofs and every particle sits in a locally owned
   // background cell, so relevant_bg covers every row that gets written.
   DynamicSparsityPattern dsp(dof_handler_bg.n_dofs(), dof_handler_mu.n_dofs(),
@@ -1611,7 +1579,7 @@ template <int dim> void ImmersedElasticityDLMMatrixFree<dim>::setup_coupling() {
                                              relevant_bg);
   coupling_matrix.reinit(owned_bg, owned_mu, dsp, mpi_communicator);
 
-  // ---- 3. values ----------------------------------------------------------
+  // values, fill entries
   {
     FullMatrix<double> local_C(n_bg_dofs, n_mu_dofs);
     std::vector<types::global_dof_index> mu_cols(n_mu_dofs);
@@ -1667,7 +1635,7 @@ void ImmersedElasticityDLMMatrixFree<dim>::assemble_right_hand_side() {
 }
 
 // ---------------------------------------------------------------------------
-// Correctness gate: compare the matrix-free evaluations of A1, A2 and M with
+// Correctness check: compare the matrix-free evaluations of A1, A2 and M with
 // the assembled ones on a pseudo-random vector. On the affine grids of the
 // baseline test case the matrix-free rule (fe_degree+1 points/direction) is
 // exact for these forms, so the two must agree to round-off.
@@ -1678,46 +1646,46 @@ void ImmersedElasticityDLMMatrixFree<dim>::verify_operators() const {
 
   // Compare a matrix-free SQUARE operator on one space against an assembled
   // reference built with FEValues.
-  auto compare = [&](const std::string &name, const FiniteElement<dim> &fe,
-                     const DoFHandler<dim> &dh,
-                     const AffineConstraints<double> &constraints,
-                     const std::function<void(VectorType &, const VectorType &)>
-                         &apply,
-                     const double rho, const double lambda, const double mu) {
-    const IndexSet owned = dh.locally_owned_dofs();
-    const IndexSet relevant = DoFTools::extract_locally_relevant_dofs(dh);
+  auto compare =
+      [&](const std::string &name, const FiniteElement<dim> &fe,
+          const DoFHandler<dim> &dh,
+          const AffineConstraints<double> &constraints,
+          const std::function<void(VectorType &, const VectorType &)> &apply,
+          const double rho, const double lambda, const double mu) {
+        const IndexSet owned = dh.locally_owned_dofs();
+        const IndexSet relevant = DoFTools::extract_locally_relevant_dofs(dh);
 
-    DynamicSparsityPattern dsp(relevant);
-    DoFTools::make_sparsity_pattern(dh, dsp, constraints, false);
-    SparsityTools::distribute_sparsity_pattern(dsp, owned, mpi_communicator,
-                                               relevant);
-    TrilinosWrappers::SparseMatrix reference;
-    reference.reinit(owned, owned, dsp, mpi_communicator);
-    assemble_reference_matrix<dim>(fe, dh, constraints, rho, lambda, mu,
-                                   reference);
+        DynamicSparsityPattern dsp(relevant);
+        DoFTools::make_sparsity_pattern(dh, dsp, constraints, false);
+        SparsityTools::distribute_sparsity_pattern(dsp, owned, mpi_communicator,
+                                                   relevant);
+        TrilinosWrappers::SparseMatrix reference;
+        reference.reinit(owned, owned, dsp, mpi_communicator);
+        assemble_reference_matrix<dim>(fe, dh, constraints, rho, lambda, mu,
+                                       reference);
 
-    VectorType x(owned, mpi_communicator), y_mf(owned, mpi_communicator),
-        y_ref(owned, mpi_communicator);
-    for (unsigned int i = 0; i < x.locally_owned_size(); ++i)
-      x.local_element(i) = std::sin(0.1 * (i + 1) + 0.7);
-    constraints.set_zero(x);
+        VectorType x(owned, mpi_communicator), y_mf(owned, mpi_communicator),
+            y_ref(owned, mpi_communicator);
+        for (unsigned int i = 0; i < x.locally_owned_size(); ++i)
+          x.local_element(i) = std::sin(0.1 * (i + 1) + 0.7);
+        constraints.set_zero(x);
 
-    apply(y_mf, x);
-    reference.vmult(y_ref, x);
-    constraints.set_zero(y_mf);
-    constraints.set_zero(y_ref);
+        apply(y_mf, x);
+        reference.vmult(y_ref, x);
+        constraints.set_zero(y_mf);
+        constraints.set_zero(y_ref);
 
-    y_ref -= y_mf;
-    const double rel_error =
-        (y_mf.l2_norm() > 0.) ? y_ref.l2_norm() / y_mf.l2_norm() : 0.;
-    pcout << "  " << name << ": ||MF - assembled|| / ||MF|| = " << rel_error
-          << std::endl;
-    AssertThrow(rel_error < 1e-10,
-                ExcMessage("The matrix-free operator " + name +
-                           " disagrees with the assembled one (relative "
-                           "error " +
-                           std::to_string(rel_error) + ")."));
-  };
+        y_ref -= y_mf;
+        const double rel_error =
+            (y_mf.l2_norm() > 0.) ? y_ref.l2_norm() / y_mf.l2_norm() : 0.;
+        pcout << "  " << name << ": ||MF - assembled|| / ||MF|| = " << rel_error
+              << std::endl;
+        AssertThrow(rel_error < 1e-10,
+                    ExcMessage("The matrix-free operator " + name +
+                               " disagrees with the assembled one (relative "
+                               "error " +
+                               std::to_string(rel_error) + ")."));
+      };
 
   pcout << "Verifying matrix-free operators against assembled references:"
         << std::endl;
@@ -1725,31 +1693,34 @@ void ImmersedElasticityDLMMatrixFree<dim>::verify_operators() const {
   const DoFHandler<dim> &dh_bg = block_bg->get_dof_handler();
   const DoFHandler<dim> &dh_im = block_fg->get_dof_handler();
 
-  compare("A1", fe_bg, dh_bg, block_bg->get_constraints(),
-          [&](VectorType &y, const VectorType &x) {
-            block_bg->vmult_mg_operator(y, x);
-          },
-          0., parameters.lambda_background, parameters.mu_background);
-  compare("A2", fe_fg, dh_im, block_fg->get_constraints(),
-          [&](VectorType &y, const VectorType &x) {
-            block_fg->vmult_aux(aux_A2, y, x);
-          },
-          0., d_lambda, d_mu);
-  compare("A2 + c_M*M_im", fe_fg, dh_im, block_fg->get_constraints(),
-          [&](VectorType &y, const VectorType &x) {
-            block_fg->vmult_mg_operator(y, x);
-          },
-          c_M, d_lambda, d_mu);
-  compare("M_mult", fe_mult, dof_handler_mult, constraints_mult,
-          [&](VectorType &y, const VectorType &x) {
-            riesz_mult->vmult_mass(y, x);
-          },
-          1., 0., 0.);
-  compare("K_eff + c_M_modulus*M_mult", fe_mult, dof_handler_mult, constraints_mult,
-          [&](VectorType &y, const VectorType &x) {
-            riesz_mult->vmult_middle(y, x);
-          },
-          c_M_modulus, lambda_eff, mu_eff);
+  compare(
+      "A1", fe_bg, dh_bg, block_bg->get_constraints(),
+      [&](VectorType &y, const VectorType &x) {
+        block_bg->vmult_mg_operator(y, x);
+      },
+      0., parameters.lambda_background, parameters.mu_background);
+  compare(
+      "A2", fe_fg, dh_im, block_fg->get_constraints(),
+      [&](VectorType &y, const VectorType &x) {
+        block_fg->vmult_aux(aux_A2, y, x);
+      },
+      0., d_lambda, d_mu);
+  compare(
+      "A2 + c_M*M_im", fe_fg, dh_im, block_fg->get_constraints(),
+      [&](VectorType &y, const VectorType &x) {
+        block_fg->vmult_mg_operator(y, x);
+      },
+      c_M, d_lambda, d_mu);
+  compare(
+      "M_mult", fe_mult, dof_handler_mult, constraints_mult,
+      [&](VectorType &y, const VectorType &x) { riesz_mult->vmult_mass(y, x); },
+      1., 0., 0.);
+  compare(
+      "K_eff + c_M_modulus*M_mult", fe_mult, dof_handler_mult, constraints_mult,
+      [&](VectorType &y, const VectorType &x) {
+        riesz_mult->vmult_middle(y, x);
+      },
+      c_M_modulus, lambda_eff, mu_eff);
 
   // ---- C_2, the RECTANGULAR constraint operator ---------------------------
   // This is the one the mixed-degree formulation introduces, so it gets an
@@ -1804,9 +1775,9 @@ void ImmersedElasticityDLMMatrixFree<dim>::verify_operators() const {
                 cell_matrix(i, j) += fe_v_mult.shape_value(i, q) *
                                      fe_v_im.shape_value(j, q) *
                                      fe_v_mult.JxW(q);
-        constraints_mult.distribute_local_to_global(
-            cell_matrix, ldi_mult, block_fg->get_constraints(), ldi_im,
-            reference);
+        constraints_mult.distribute_local_to_global(cell_matrix, ldi_mult,
+                                                    block_fg->get_constraints(),
+                                                    ldi_im, reference);
       }
     reference.compress(VectorOperation::add);
 
@@ -1887,12 +1858,13 @@ ImmersedElasticityDLMMatrixFree<dim>::solve(const unsigned int ref_cycle) {
     system_solution_block = 0;
 
     if (parameters.use_block_triangular_fgmres) {
-      typename SolverFGMRES<BlockVectorType>::AdditionalData data_fgmres;
-      data_fgmres.max_basis_size = 100;
-      SolverFGMRES<BlockVectorType> solver_fgmres(
-          parameters.outer_solver_control, data_fgmres);
-      solver_fgmres.solve(system_operator, system_solution_block,
-                          system_rhs_block, preconditioner_tri);
+      typename SolverGMRES<BlockVectorType>::AdditionalData data_gmres;
+      data_gmres.max_basis_size = 100;
+      data_gmres.right_preconditioning = true;
+      SolverGMRES<BlockVectorType> solver_gmres(parameters.outer_solver_control,
+                                                data_gmres);
+      solver_gmres.solve(system_operator, system_solution_block,
+                         system_rhs_block, preconditioner_tri);
     } else {
       SolverMinRes<BlockVectorType> solver_minres(
           parameters.outer_solver_control);
@@ -1933,7 +1905,7 @@ ImmersedElasticityDLMMatrixFree<dim>::solve(const unsigned int ref_cycle) {
   convergence_table.add_value("DoF immersed",
                               block_fg->get_dof_handler().n_dofs());
   convergence_table.add_value(parameters.use_block_triangular_fgmres
-                                  ? "Outer iterations (block-triangular FGMRES)"
+                                  ? "Outer iterations (block-triangular GMRES)"
                                   : "Outer iterations (MINRES)",
                               n_outer_iterations);
 
@@ -2119,8 +2091,9 @@ int main(int argc, char *argv[]) {
         Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0 ? 10 : 0);
 
     std::string parameter_file =
-        (argc > 1) ? std::string(argv[1])
-                   : "../parameters/parameters_immersed_elasticity_riesz_mf.prm";
+        (argc > 1)
+            ? std::string(argv[1])
+            : "../parameters/parameters_immersed_elasticity_riesz_mf.prm";
     const unsigned int dim = (argc > 2) ? std::stoi(argv[2]) : 2u;
 
     AssertThrow(dim == 2 || dim == 3,

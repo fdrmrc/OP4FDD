@@ -2,9 +2,8 @@
 #  2D test case for elliptic_interface_riesz
 #
 #  Fictitious-domain / distributed Lagrange multiplier formulation of a
-#  scalar elliptic interface problem (Boffi et al.), solved with a
-#  norm-based OPERATOR preconditioner in the Mardal-Winther framework:
-#  a block-diagonal Riesz-map preconditioner
+#  scalar elliptic interface problem (Boffi et al.), solved with
+#  block-diagonal Riesz-map preconditioner
 #        B = diag( A1^{-1}, (A2 + M)^{-1}, M^{-1}(A2+M)M^{-1} )
 #  applied with MINRES to the symmetric saddle-point system. The third
 #  block is the discrete H^{-1}(Omega2) Riesz map: the multiplier lambda
@@ -16,7 +15,7 @@
 # =====================================================================
 subsection Elliptic Interface Problem
   set Beta_1                             = 1
-  set Beta_2                             = 1e5
+  set Beta_2                             = 1e3
 
   # If true, export the sparse blocks A1, A2, M, Ct (MatrixMarket .mtx) plus a
   # meta_<cycle>.txt to the output directory, one set per refinement cycle. The
@@ -30,6 +29,20 @@ subsection Elliptic Interface Problem
   # outer count robust (fewer iterations), but the direct factorization is not
   # scalable. Handy to isolate preconditioner quality from AMG-cycle quality.
   set Use direct solver for diagonal blocks = false#true
+
+  # If true, use the block UPPER-TRIANGULAR Riesz preconditioner with GMRES
+  # instead of the block-diagonal one with MINRES. Same three blocks, plus the
+  # coupling terms Ct and M, applied by back-substitution (multiplier block
+  # first, then the primal ones). That makes the preconditioner non-symmetric,
+  # which is precisely why MINRES is no longer admissible and GMRES is used.
+  set Use block-triangular version with GMRES = false#true
+
+  # Ablation study, see run_ablation_study.py: remove one ingredient from the
+  # preconditioner. none = the proposed preconditioner; alpha, beta_1 = theta
+  # replaced by alpha or by beta_1 in the multiplier block; unweighted = no
+  # coefficients in any block.
+  set Ablation                           = none#unweighted
+
   set FE degree background               = 1
   set FE degree immersed                 = 1
   set Homogeneous Dirichlet boundary ids = 0, 1, 2, 3
@@ -64,7 +77,7 @@ subsection Elliptic Interface Problem
     set Log history   = true
     set Log result    = true
     set Max steps     = 2000
-    set Reduction     = 1.e-6#1e-20
+    set Reduction     = 1e-6 #set to 1.e-20 if you want in practice absolute tolerances
     set Tolerance     = 1.e-9
   end
 

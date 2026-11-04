@@ -15,98 +15,6 @@
 #  Nothing is assembled except the coupling matrix Ct, which is intrinsically
 #  non-matching and has no matrix-free counterpart.
 #
-#  COMPARABILITY. The matrix-free program declares every entry the baseline
-#  program declares, so the two binaries can be run on the SAME parameter file:
-#
-#     ./immersed_elasticity_riesz_mpi         ../parameters/parameters_immersed_elasticity_riesz.prm
-#     ./immersed_elasticity_riesz_matrix_free ../parameters/parameters_immersed_elasticity_riesz.prm
-#
-#  ("Use direct solver for diagonal blocks", "Export matrices for eigs-analysis"
-#  and the two AMG subsections are then accepted and ignored, with a note.)
-#  This file exists to expose the GMG knobs, which the baseline file does not
-#  have; on everything else it mirrors the baseline exactly.
-#
-#  BOTH GRIDS ARE parallel::distributed. NonMatching::create_coupling_mass_matrix
-#  cannot be used with a distributed immersed grid -- it calls get_dof_indices()
-#  on every immersed cell, which asserts on artificial ones -- so Ct is instead
-#  assembled with PARTICLES: one particle per immersed quadrature point carrying
-#  the immersed shape values, dof indices and components as properties, migrated
-#  by deal.II to the rank owning the surrounding background cell. Omega2 is
-#  therefore no longer replicated on every rank. See the header of the .cc file.
-#
-#  The multigrid uses global coarsening on both grids: it needs no level DoFs,
-#  keeps one code path for the two blocks, and leaves the triangulations exactly
-#  as the assembled baseline builds them, so the comparison stays honest.
-#
-#  WHY EVERYTHING STAYS LINEAR. MINRES requires a fixed SPD preconditioner, so
-#  the V-cycles are applied as a stationary iteration z <- z + V(b - Az) rather
-#  than as a Krylov solve, the coarse grid is solved by a Chebyshev polynomial
-#  (step-37's MGCoarseGridApplySmoother) and never by CG, and M^{-1} is a
-#  Chebyshev polynomial too.
-#
-#  MEASURED in serial, 5 levels (background 578 -> 526338 DoFs), both binaries on
-#  the very same parameter file: parameters_immersed_elasticity_riesz.prm with
-#  lambda immersed = 20 and mu immersed = 10, and the default GMG settings apart
-#  from "Number of cycles". "exact" = the baseline inverting A1 and A2+c_M*M with
-#  MUMPS, i.e. the ideal operator preconditioner:
-#
-#     block-diagonal + MINRES        block-triangular + FGMRES
-#       exact          36 38 40 41 41    exact          17 18 18 18 17
-#       GMG n_cycles=1 39 42 43 44 44    GMG n_cycles=1 19 21 23 24 25
-#       GMG n_cycles=2 36 40 40 40 42    GMG n_cycles=2 17 18 19 20 21
-#       GMG n_cycles=3 36 40 40 40 40    GMG n_cycles=3 17 18 18 18 18
-#
-#  Both plateau at "Number of cycles = 3", which is therefore the default. Note
-#  that FGMRES is the more demanding of the two: with exact blocks the
-#  triangular preconditioner leaves a single eigenvalue 1, so any inexactness in
-#  B1/B2 shows up directly. And unlike the AMG baseline -- where only the
-#  BACKGROUND block's cycle count mattered -- here BOTH blocks need the extra
-#  cycles: raising only one gives 19 20 22 22 24 (background) and
-#  19 21 22 23 24 (immersed), still creeping.
-#
-#  CORRECTNESS. "Norm of solution" agrees to all six printed digits with the
-#  baseline at every cycle and at both FE degrees, and "Verify matrix-free
-#  operators" reproduces the five assembled blocks to 3e-16 .. 9e-16.
-#  Iteration counts are identical at 1, 2, 4 and 6 MPI ranks.
-#  "Perform sanity checks" additionally verifies that the entries of the
-#  particle-assembled Ct sum to dim*|Omega2| (both bases are componentwise
-#  partitions of unity). That holds to 1e-16 .. 1e-13 and is the global check
-#  that no coupling particle was lost, duplicated or attributed to the wrong
-#  rank -- failure modes the iteration counts alone would not reveal.
-#
-#  WHEN THIS PAYS OFF (serial, 6 cycles, peak RSS):
-#     degree 1:  baseline 0.98 GB / 30 s     matrix-free 1.30 GB / 41 s
-#     degree 2:  baseline 2.73 GB / 73 s     matrix-free 1.74 GB / 83 s
-#  At Q1 in 2D matrix-free is NOT a win: global coarsening stores a full
-#  triangulation copy per level (about 4/3 of the finest one), which outweighs a
-#  Q1 sparse matrix. The crossover is already at degree 2, where the matrix-free
-#  version needs 36% less memory -- and where the baseline's ML AMG breaks down
-#  altogether at the finest level (MINRES "Failure step 6 value nan" at 2.1M
-#  DoFs) while the geometric multigrid stays bounded: 40 45 49 53 55 57.
-#  The gap widens with the degree and in 3D, where assembled matrices grow like
-#  O(p^{2d}) and matrix-free storage like O(p^d).
-#
-#  ROBUSTNESS IN THE POLYNOMIAL DEGREE. Measured on this test case (background
-#  refinement 4, immersed 1, 5 levels, MINRES). "ideal" is the assembled
-#  baseline with exact MUMPS blocks, i.e. the operator preconditioner itself:
-#
-#     multiplier degree 1, background degree raised:
-#        bg=1   ideal 26 34 38 40 42     matrix-free 26 34 39 41 43
-#        bg=2   ideal 28 35 40 43 44     matrix-free 28 35 41 43 45
-#        bg=3   ideal 29 35 41 43 45     matrix-free 29 35 41 45 45
-#
-#     multiplier degree raised as well:
-#        bg=1 imm=2   ideal 46 52 55 55 57
-#        bg=2 imm=2   ideal 53 63 67 71 73
-#
-#  So the method IS degree robust -- but in the BACKGROUND degree only. Raising
-#  the multiplier ("FE degree immersed") is what costs, and it costs in the
-#  IDEAL preconditioner, so it is a property of the discretisation and not of
-#  the multigrid: a richer multiplier space weakens the DLM inf-sup constant
-#  against the same background trace space, exactly as in mortar methods. The
-#  practical recipe is therefore to raise "FE degree background" and leave
-#  "FE degree immersed" at 1; the multiplier only has to realise the constraint.
-#
 #  With the automatic mass-inverse spectral interval (see that subsection below)
 #  the matrix-free GMG tracks the ideal preconditioner to within 0-2 iterations
 #  at every degree, so nothing is lost to the multigrid approximation.
@@ -130,8 +38,8 @@ subsection Immersed Elasticity Problem
   set Use direct solver for diagonal blocks = false
 
   # false -> block-diagonal Riesz preconditioner + MINRES.
-  # true  -> block upper-triangular + FGMRES.
-  set Use block-triangular version with FGMRES = false#true
+  # true  -> block upper-triangular + GMRES.
+  set Use block-triangular version with GMRES = false#true
 
   # Non-positive => automatic, w = c_M / diam(Omega2)^2.
   set Immersed block mass weight         = -1
@@ -214,18 +122,7 @@ subsection Immersed Elasticity Problem
   #
   # "Number of cycles" is the number of V-cycles per preconditioner application,
   # applied as a STATIONARY iteration so that the block inverse stays a fixed
-  # linear SPD operator. It plays exactly the role ML's "Number of cycles" plays
-  # in the baseline, where the measured MINRES counts were
-  #     ideal (direct blocks)   40 42 44 46 48 48
-  #     n_cycles = 1            40 50 56 60 67 70
-  #     n_cycles = 3            40 45 47 48 52 52
-  # Here the counts plateau at 3 for BOTH blocks (see the tables in the header).
-  #
-  # (An earlier "Use multigrid = false" escape hatch, which replaced the
-  # hierarchy on Omega2 by a plain Chebyshev iteration, has been removed: it
-  # measured 51 79 133 259 533 over the five levels -- roughly doubling per
-  # refinement, since a single Chebyshev iteration cannot play the role of a
-  # hierarchy -- and the global-coarsening path it guarded against works.)
+  # linear SPD operator. 
   #
   # "Smoother sweeps" is the degree of the Chebyshev smoother, i.e. the number of
   # smoothing steps per level (step-37 uses 5 with smoothing range 15).
@@ -252,10 +149,6 @@ subsection Immersed Elasticity Problem
   # range in [5,20] is meant -- this block must approximate the FULL inverse,
   # and kappa(D^{-1}M) GROWS with the polynomial degree (tensor product:
   # kappa_dD = kappa_1D^dim, so about 9 for Q1 in 2D but roughly 50 for Q2).
-  # A hard-wired 20 silently stops covering the bottom of the spectrum at p=2,
-  # which cost 20 iterations at the finest level:
-  #     p=2, range=20 (fixed)  53 73 85 89 93
-  #     p=2, range<1  (auto)   53 65 69 71 75      <- ideal is 53 63 67 71 73
   subsection Immersed mass inverse (Chebyshev)
     set Degree          = 10
     set Smoothing range = 0      # < 1 => estimate both extreme eigenvalues

@@ -1,6 +1,6 @@
 // =====================================================================
-//  Norm-based (Mardal-Winther) operator preconditioners for the
-//  fictitious-domain / distributed Lagrange multiplier saddle-point system
+//  Operator preconditioners for the fictitious-domain / distributed Lagrange
+//  multiplier saddle-point system
 //
 //     [ A1    0      C^T   ] [u ]   [f1]
 //     [ 0     A2    -C_2^T ] [u2] = [f2]
@@ -37,14 +37,14 @@
 //
 //     example                                R                      c
 //     -------------------------------------  ---------------------  ---------
-//     elliptic_interface_riesz               K2 + M                 c_lambda
+//     elliptic_interface_riesz               theta*K2 + beta_1*M    1
 //     immersed_elasticity_riesz_mpi          K_eff + c_M_modulus*M  1
 //     immersed_elasticity_riesz_matrix_free  K_eff + c_M_modulus*M  1
 //
-//  with c_lambda = beta_1*delta/(beta_1+delta) and delta = beta_2-beta_1. K2 is
+//  with theta = beta_1*delta/(beta_1+delta) and delta = beta_2-beta_1. K2 is
 //  the unit-coefficient immersed stiffness. K_eff is the elasticity form with
-//  the harmonic means of the Lame parameters, which plays the role of
-//  c_lambda*K2 in the scalar case, so there the weight sits inside R.
+//  the harmonic means of the Lame parameters, which plays the role of theta*K2
+//  in the scalar case.
 // =====================================================================
 
 #ifndef OP4FDD_RIESZ_PRECONDITIONERS_H
@@ -118,7 +118,7 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Block UPPER-TRIANGULAR variant of the same preconditioner, for FGMRES.
+// Block UPPER-TRIANGULAR variant of the same preconditioner, for (F)GMRES.
 //
 // Group the two primal fields as K = diag(A1, A2) and let B = [C, -C_2] be the
 // multiplier row, so that the saddle-point operator factorizes as
@@ -134,24 +134,6 @@ private:
 //     P = [ K_hat    B^T  ]
 //         [   0    -S_hat ]
 //
-// It is inverted by back-substitution: solve for the multiplier first, then
-// correct the primal blocks with the coupling. That makes it non-symmetric,
-// which is why MINRES is no longer admissible for it.
-//
-// The minus sign matters. For K_hat = K one gets
-//
-//     A P^{-1} = [ I          0            ]
-//                [ B K^{-1}   S S_hat^{-1} ]
-//
-// so the spectrum is {1} plus the eigenvalues of S S_hat^{-1}, which are
-// positive (and all equal to 1 for S_hat = S). With +S_hat they would be
-// negative instead, the spectrum would straddle the origin and FGMRES would
-// need more iterations: measured over jumps from 1e1 to 1e6, in 2D and 3D, with
-// direct, AMG and GMG blocks, the minus sign saves 16-48% of the iterations on
-// the finest level.
-//
-// Ct is the action of C^T and C2_T the action of C_2^T. background_layout and
-// immersed_layout set up the temporaries, as multiplier_layout does above.
 // ---------------------------------------------------------------------------
 template <typename BlockVectorType>
 class RieszBlockTriangularPreconditioner

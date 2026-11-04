@@ -1,0 +1,88 @@
+name: deal.II master
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly on Sunday at 06:30 UTC, to catch changes in the dealii/dealii:master-* images.
+    - cron: "30 6 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The container runs as root, and the single-copy mechanism of Open MPI's shared
+  # memory transport is often blocked inside containers.
+  OMPI_ALLOW_RUN_AS_ROOT: 1
+  OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: 1
+  OMPI_MCA_btl_vader_single_copy_mechanism: none
+
+jobs:
+  build:
+    name: build and run (${{ matrix.build_type }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container:
+      image: dealii/dealii:master-noble
+      options: --user root
+
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Debug, Release]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Show deal.II version
+        run: |
+          grep -h -E '#define DEAL_II_(PACKAGE_VERSION|GIT_BRANCH|GIT_REVISION) ' \
+            /usr/local/include/deal.II/base/config.h \
+            /usr/local/include/deal.II/base/revision.h
+
+      - name: Restore ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: dealii-master-noble-${{ matrix.build_type }}
+          max-size: 500M
+          update-package-index: true
+          install: detect
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Show ccache statistics
+        if: always()
+        run: ccache --show-stats
+
+      # Every command of the README, on coarse meshes. In Debug mode this also
+      # runs all the assertions of deal.II.
+      - name: Run the examples
+        working-directory: build
+        run: |
+          for prm in ../parameters/*.prm; do
+            sed -E 's/^( *set Refinemented cycles *=).*/\1 2/' "$prm" > "$(basename "$prm")"
+          done
+          ./elliptic_interface_riesz parameters_elliptic_interface_riesz.prm
+          ./elliptic_interface_riesz parameters_elliptic_interface_riesz_ball.prm
+          ./elliptic_interface_riesz parameters_elliptic_interface_riesz_3d.prm 3
+          mpirun -np 1 ./immersed_elasticity_riesz_mpi parameters_immersed_elasticity_riesz.prm
+          mpirun -np 1 ./immersed_elasticity_riesz_mpi parameters_immersed_elasticity_riesz_3d.prm 3
+          mpirun -np 1 ./immersed_elasticity_riesz_matrix_free parameters_immersed_elasticity_riesz_mf.prm
+
+      # # The script always builds in Release mode, and it reuses the build above.
+      # - name: Run the experiments script
+        # if: matrix.build_type == 'Release'
+      #   run: N_CYCLES=2 N_RANKS=2 ./compile_and_run_experiments.sh

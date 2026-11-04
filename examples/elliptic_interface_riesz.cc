@@ -31,6 +31,7 @@
 #include <deal.II/lac/precondition.h>
 #include <deal.II/lac/solver_cg.h>
 #include <deal.II/lac/solver_control.h>
+#include <deal.II/lac/solver_gmres.h>
 #include <deal.II/lac/solver_minres.h>
 #include <deal.II/lac/sparse_direct.h>
 #include <deal.II/lac/sparse_matrix.h>
@@ -47,6 +48,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <list>
 #include <string>
 
@@ -193,6 +195,15 @@ public:
   // scalability (direct factorization of the background matrix).
   bool use_direct_solver_diagonal_blocks = false;
 
+  // If true, use the block UPPER-TRIANGULAR Riesz preconditioner with GMRES
+  // instead of the block-diagonal one with MINRES. The triangular variant is
+  // non-symmetric, which is why it needs GMRES.
+  bool use_block_triangular_gmres = false;
+
+  // Ablation study: which ingredient to remove from the preconditioner. "none"
+  // is the proposed preconditioner, see solve() for the others.
+  std::string ablation = "none";
+
   // AMG settings for the two primal diagonal blocks of the Riesz preconditioner
   // (used only when the direct solver above is off): A1 (background) and A2+M
   // (immersed). Defaults reproduce the previously hardcoded values.
@@ -213,8 +224,8 @@ public:
 template <int dim>
 ProblemParameters<dim>::ProblemParameters()
     : ParameterAcceptor("Elliptic Interface Problem/"),
-      outer_solver_control("Outer solver control"),
-      f_1("Right hand side f_1"), f_2_minus_f("Right hand side f_2 - f") {
+      outer_solver_control("Outer solver control"), f_1("Right hand side f_1"),
+      f_2_minus_f("Right hand side f_2 - f") {
   add_parameter("FE degree background", background_space_finite_element_degree,
                 "", this->prm, Patterns::Integer(1));
 
@@ -240,6 +251,18 @@ ProblemParameters<dim>::ProblemParameters()
       "preconditioner exactly with a direct solver (UMFPACK) instead "
       "of a single AMG V-cycle. Keeps the preconditioner SPD and "
       "linear so MINRES stays valid and robust, but is not scalable.");
+  add_parameter("Use block-triangular version with GMRES",
+                use_block_triangular_gmres,
+                "Use the block upper-triangular Riesz preconditioner with "
+                "GMRES instead of the block-diagonal one with MINRES. The "
+                "triangular variant keeps the same three blocks but adds the "
+                "coupling terms, which makes it non-symmetric -- hence GMRES.");
+  add_parameter("Ablation", ablation,
+                "Ingredient to remove from the preconditioner: none (the "
+                "proposed preconditioner), alpha or beta_1 (theta replaced by "
+                "alpha or by beta_1 in the multiplier block), unweighted (no "
+                "coefficients in any block).",
+                this->prm, Patterns::Selection("none|alpha|beta_1|unweighted"));
 
   enter_subsection("Grid generation");
   {
@@ -270,8 +293,9 @@ ProblemParameters<dim>::ProblemParameters()
   // (effective only when "Use direct solver for diagonal blocks = false").
   enter_subsection("AMG background block (A1)");
   {
-    add_parameter("Number of cycles", amg_bg_n_cycles,
-                  "AMG n_cycles (V-cycles per apply) for the background block A1.");
+    add_parameter(
+        "Number of cycles", amg_bg_n_cycles,
+        "AMG n_cycles (V-cycles per apply) for the background block A1.");
     add_parameter("Smoother sweeps", amg_bg_smoother_sweeps,
                   "Number of smoother sweeps for the background block A1.");
     add_parameter("Aggregation threshold", amg_bg_aggregation_threshold,
@@ -281,8 +305,9 @@ ProblemParameters<dim>::ProblemParameters()
 
   enter_subsection("AMG immersed block (A2 + M)");
   {
-    add_parameter("Number of cycles", amg_im_n_cycles,
-                  "AMG n_cycles (V-cycles per apply) for the immersed block A2+M.");
+    add_parameter(
+        "Number of cycles", amg_im_n_cycles,
+        "AMG n_cycles (V-cycles per apply) for the immersed block A2+M.");
     add_parameter("Smoother sweeps", amg_im_smoother_sweeps,
                   "Number of smoother sweeps for the immersed block A2+M.");
     add_parameter("Aggregation threshold", amg_im_aggregation_threshold,
@@ -684,7 +709,23 @@ unsigned int EllipticInterfaceDLM<dim>::solve(const unsigned int ref_cycle) {
   // seminorm (constant nullspace). Its H^1 Riesz map therefore uses A2 + M,
   // which we assemble once into stiffness_matrix_fg_plus_M.
   stiffness_matrix_fg_plus_M.copy_from(stiffness_matrix_fg);
-  stiffness_matrix_fg_plus_M.add(1.0, mass_matrix_fg);
+  stiffness_matrix_fg_plus_M.add(parameters.beta_1, mass_matrix_fg);
+
+  const double delta = parameters.beta_2 - parameters.beta_1; // the jump
+  const bool unweighted = parameters.ablation == "unweighted";
+
+  // Exact blocks of the proposed preconditioner, which give the common stopping
+  // test of the ablation runs. See below.
+  SparseDirectUMFPACK proposed_A1_inv, proposed_A2M_inv;
+  if (parameters.ablation != "none") {
+    proposed_A1_inv.initialize(stiffness_matrix_bg);
+    proposed_A2M_inv.initialize(stiffness_matrix_fg_plus_M);
+  }
+  if (unweighted) {
+    stiffness_matrix_fg_plus_M.copy_from(stiffness_matrix_fg);
+    stiffness_matrix_fg_plus_M /= delta;
+    stiffness_matrix_fg_plus_M.add(1., mass_matrix_fg);
+  }
 
   // Primal Riesz-map blocks B1 ~ A1^{-1} (H^1_0, background) and
   // B2 ~ (A2+M)^{-1} (H^1, immersed). By default they are applied with a single
@@ -703,15 +744,18 @@ unsigned int EllipticInterfaceDLM<dim>::solve(const unsigned int ref_cycle) {
     typename TrilinosWrappers::PreconditionAMG::AdditionalData amg_data_A11;
     amg_data_A11.n_cycles = parameters.amg_bg_n_cycles;
     amg_data_A11.smoother_sweeps = parameters.amg_bg_smoother_sweeps;
-    amg_data_A11.aggregation_threshold = parameters.amg_bg_aggregation_threshold;
+    amg_data_A11.aggregation_threshold =
+        parameters.amg_bg_aggregation_threshold;
     amg_prec_A11.initialize(stiffness_matrix_bg, amg_data_A11);
 
     typename TrilinosWrappers::PreconditionAMG::AdditionalData amg_data_A22;
     amg_data_A22.n_cycles = parameters.amg_im_n_cycles;
     amg_data_A22.smoother_sweeps = parameters.amg_im_smoother_sweeps;
-    amg_data_A22.aggregation_threshold = parameters.amg_im_aggregation_threshold;
+    amg_data_A22.aggregation_threshold =
+        parameters.amg_im_aggregation_threshold;
     amg_prec_A22.initialize(stiffness_matrix_fg_plus_M, amg_data_A22);
-    std::cout << "Initialized AMG for A1 (n_cycles=" << parameters.amg_bg_n_cycles
+    std::cout << "Initialized AMG for A1 (n_cycles="
+              << parameters.amg_bg_n_cycles
               << ", sweeps=" << parameters.amg_bg_smoother_sweeps
               << ", thr=" << parameters.amg_bg_aggregation_threshold
               << ") and (A2 + M) (n_cycles=" << parameters.amg_im_n_cycles
@@ -729,7 +773,8 @@ unsigned int EllipticInterfaceDLM<dim>::solve(const unsigned int ref_cycle) {
     //   A2 = (beta_2-beta_1)(grad u2, grad w)_Omega2  (immersed stiffness)
     //   M  = (u2, w)_Omega2                           (immersed mass)
     //   Ct = coupling matrix (background rows, immersed cols); C = Ct^T.
-    // A2+M and K2+M = (1/delta) A2 + M are rebuilt in Python from A2 and M.
+    // A2 + beta_1 M and R = (theta/delta) A2 + beta_1 M are rebuilt in Python
+    // from A2 and M.
     const std::string dir = parameters.output_directory;
     const std::string tag = "_" + std::to_string(ref_cycle) + ".mtx";
     export_sparse_matrix_to_mtx(stiffness_matrix_bg, dir + "/A1" + tag);
@@ -762,16 +807,30 @@ unsigned int EllipticInterfaceDLM<dim>::solve(const unsigned int ref_cycle) {
 
   // Block-diagonal Riesz-map (norm-based) preconditioner, defined in
   // riesz_preconditioners.h:
-  //   B = diag( A1^{-1}, (A2 + M)^{-1}, c * M^{-1} (K2 + M) M^{-1} )
+  //   B = diag( A1^{-1}, (A2 + beta_1 M)^{-1}, M^{-1} R M^{-1} )
+  // with R = theta K2 + beta_1 M.
 
-  const double delta = parameters.beta_2 - parameters.beta_1;
-  const double c_lambda =
+  const double theta =
       (parameters.beta_1 * delta) / (parameters.beta_1 + delta);
+  std::cout << "Coefficient for multiplier block = " << theta << std::endl;
 
   auto Minv = linear_operator(mass_matrix_fg, M_inv_umfpack);
   auto Mop = linear_operator(mass_matrix_fg);
-  // K2 = (1/delta) * A2 (unit-coefficient immersed stiffness), so K2 + M:
-  auto K2plusM = (1.0 / delta) * A_omega2 + Mop;
+  // K2 = (1/delta) * A2 is the unit-coefficient immersed stiffness.
+  auto K2 = (1.0 / delta) * A_omega2;
+  auto R_proposed = theta * K2 + parameters.beta_1 * Mop;
+
+  // The multiplier block of the ablation study, or the proposed one:
+  //   alpha:      R = alpha K2 + beta_1 M, with alpha = delta
+  //   beta_1:     R = beta_1 K2 + beta_1 M
+  //   unweighted: R = K2 + M, and also B1 = K1^{-1}, B2 = (K2 + M)^{-1}
+  auto R = R_proposed;
+  if (parameters.ablation == "alpha")
+    R = delta * K2 + parameters.beta_1 * Mop;
+  else if (parameters.ablation == "beta_1")
+    R = parameters.beta_1 * K2 + parameters.beta_1 * Mop;
+  else if (unweighted)
+    R = K2 + Mop;
 
   LinearOperator<Vector<double>> B1, B2;
   if (parameters.use_direct_solver_diagonal_blocks) {
@@ -783,17 +842,20 @@ unsigned int EllipticInterfaceDLM<dim>::solve(const unsigned int ref_cycle) {
     B2 = linear_operator(stiffness_matrix_fg_plus_M,
                          amg_prec_A22); // ~ (A2+M)^{-1}
   }
-  // The third block, B3 = c * M^{-1} (K2 + M) M^{-1} ~ H^{-1}(Omega2), is
-  // jump-robust.
-  // auto A2 = 1 / delta * A_omega2; // unit-coefficient immersed stiffness
-  // auto B3 = Minv * (c_lambda * A2 + parameters.beta_1 * Mop) *
-  //           Minv; // ~ H^{-1}(Omega2), jump-robust
-  const OP4FDD::RieszPreconditioner<BlockVector<double>> preconditioner(
-      B1.vmult, B2.vmult, Minv.vmult, K2plusM.vmult, system_rhs_block.block(2),
-      c_lambda);
+  if (unweighted)
+    B1 = parameters.beta_1 * B1; // K1^{-1} = beta_1 * A1^{-1}
 
-  SolverMinRes<BlockVector<Number>> solver_minres(
-      parameters.outer_solver_control);
+  // The third block, B3 = M^{-1} R M^{-1} ~ H^{-1}(Omega2), is jump-robust.
+  const OP4FDD::RieszPreconditioner<BlockVector<double>> preconditioner(
+      B1.vmult, B2.vmult, Minv.vmult, R.vmult, system_rhs_block.block(2));
+
+  // The same three blocks, plus the coupling terms C^T and M.
+  const OP4FDD::RieszBlockTriangularPreconditioner<BlockVector<double>>
+      preconditioner_tri(B1.vmult, B2.vmult, Minv.vmult, R.vmult,
+                         system_rhs_block.block(2), Ct.vmult, M.vmult,
+                         system_rhs_block.block(0), system_rhs_block.block(1));
+
+  bool converged = true;
 
   // Wrap the actual solve in a scope so that the setup cost above is not timed
   // together with the Krylov iterations.
@@ -802,8 +864,21 @@ unsigned int EllipticInterfaceDLM<dim>::solve(const unsigned int ref_cycle) {
 
     system_rhs_block.block(2) = 0; // the constraint right-hand side is zero
 
-    solver_minres.solve(system_operator, system_solution_block,
-                        system_rhs_block, preconditioner);
+    if (parameters.use_block_triangular_gmres) {
+      typename SolverGMRES<BlockVector<Number>>::AdditionalData data_gmres;
+      data_gmres.max_basis_size = 50;
+      data_gmres.right_preconditioning = true;
+      SolverGMRES<BlockVector<Number>> solver_gmres(
+          parameters.outer_solver_control, data_gmres);
+      solver_gmres.solve(system_operator, system_solution_block,
+                         system_rhs_block, preconditioner_tri);
+    } else {
+      SolverMinRes<BlockVector<Number>> solver_minres(
+          parameters.outer_solver_control);
+      solver_minres.solve(system_operator, system_solution_block,
+                          system_rhs_block, preconditioner);
+    }
+    n_outer_iterations = parameters.outer_solver_control.last_step();
 
     // Finally, distribute the constraints
     constraints_bg.distribute(system_solution_block.block(0));
@@ -824,17 +899,18 @@ unsigned int EllipticInterfaceDLM<dim>::solve(const unsigned int ref_cycle) {
               << std::endl;
   }
 
-  n_outer_iterations = parameters.outer_solver_control.last_step();
-
   // We update the table with iteration counts
   convergence_table.add_value("cells", tria_bg.n_active_cells());
   convergence_table.add_value("DoF background", dof_handler_bg.n_dofs());
   convergence_table.add_value("DoF immersed", dof_handler_fg.n_dofs());
-  convergence_table.add_value("Outer iterations (MINRES)", n_outer_iterations);
+  convergence_table.add_value(parameters.use_block_triangular_gmres
+                                  ? "Outer iterations (block-triangular GMRES)"
+                                  : "Outer iterations (MINRES)",
+                              n_outer_iterations);
 
-  std::cout << "Solved in " << n_outer_iterations << " iterations"
-            << (parameters.outer_solver_control.last_step() < 10 ? "  " : " ")
-            << "\n";
+  std::cout << (converged ? "Solved in " : "Not converged after ")
+            << n_outer_iterations << " iterations"
+            << (n_outer_iterations < 10 ? "  " : " ") << "\n";
 
   // Do some sanity checks: Check the constraints residual and the condition
   // number of CCt.

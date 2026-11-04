@@ -27,6 +27,9 @@ subsection Elliptic Interface Problem
   # outer count robust; set true to recover bounded iterations at extreme
   # mesh+jump (at the cost of a non-scalable direct factorization).
   set Use direct solver for diagonal blocks = false #true
+
+  set Use block-triangular version with GMRES = false#true
+
   set FE degree background               = 1
   set FE degree immersed                 = 1
 
@@ -45,10 +48,6 @@ subsection Elliptic Interface Problem
   end
 
   subsection Refinement and remeshing
-    # 3D grows fast (8x cells per refinement), so we keep the study short.
-    # Immersed grid kept coarser than background (see mesh-ratio note above).
-    # Background DoFs: ~4913 -> ~35937 -> ~274625 across the three cycles;
-    # immersed DoFs:   ~27   -> ~125   -> ~729.
     set Initial background refinement = 3
     set Initial immersed refinement   = 0
     set Refinemented cycles           = 5
@@ -59,7 +58,7 @@ subsection Elliptic Interface Problem
     set Log history   = true
     set Log result    = true
     set Max steps     = 2000
-    set Reduction     = 1e-20#1.e-6
+    set Reduction     = 1.e-6#1e-20
     set Tolerance     = 1e-9#1.e-12
   end
 
