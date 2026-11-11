@@ -18,7 +18,7 @@
 #     c_M         = c_M_modulus / diam(Omega2)^2
 #
 #  Run from the build directory with:
-#     mpirun -np <N> ./immersed_elasticity_riesz_mpi ../parameters/parameters_immersed_elasticity_riesz_3d.prm 3
+#     mpirun -np <N> ./immersed_elasticity_riesz_mpi ../parameters/immersed_elasticity_riesz_3d.prm 3
 #  (the trailing "3" is required; without it the program runs in 2D).
 # =====================================================================
 subsection Immersed Elasticity Problem

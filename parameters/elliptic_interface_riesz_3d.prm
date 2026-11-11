@@ -8,7 +8,7 @@
 #
 #  IMPORTANT: the space dimension is a template parameter, selected on the
 #  command line (2nd argument). Run from the build directory with:
-#     ./elliptic_interface_riesz ../parameters/parameters_elliptic_interface_riesz_3d.prm 3
+#     ./elliptic_interface_riesz ../parameters/elliptic_interface_riesz_3d.prm 3
 #  (the trailing "3" is required; without it the program runs in 2D).
 #
 #  MESH-RATIO REQUIREMENT: the DLM coupling is inf-sup stable only if the

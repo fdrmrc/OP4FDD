@@ -75,12 +75,12 @@ jobs:
           for prm in ../parameters/*.prm; do
             sed -E 's/^( *set Refinemented cycles *=).*/\1 2/' "$prm" > "$(basename "$prm")"
           done
-          ./elliptic_interface_riesz parameters_elliptic_interface_riesz.prm
-          ./elliptic_interface_riesz parameters_elliptic_interface_riesz_ball.prm
-          ./elliptic_interface_riesz parameters_elliptic_interface_riesz_3d.prm 3
-          mpirun -np 1 ./immersed_elasticity_riesz_mpi parameters_immersed_elasticity_riesz.prm
-          mpirun -np 1 ./immersed_elasticity_riesz_mpi parameters_immersed_elasticity_riesz_3d.prm 3
-          mpirun -np 1 ./immersed_elasticity_riesz_matrix_free parameters_immersed_elasticity_riesz_mf.prm
+          ./elliptic_interface_riesz elliptic_interface_riesz.prm
+          ./elliptic_interface_riesz elliptic_interface_riesz_ball.prm
+          ./elliptic_interface_riesz elliptic_interface_riesz_3d.prm 3
+          mpirun -np 1 ./immersed_elasticity_riesz_mpi immersed_elasticity_riesz.prm
+          mpirun -np 1 ./immersed_elasticity_riesz_mpi immersed_elasticity_riesz_3d.prm 3
+          mpirun -np 1 ./immersed_elasticity_riesz_matrix_free immersed_elasticity_riesz_mf.prm
 
       # # The script always builds in Release mode, and it reuses the build above.
       # - name: Run the experiments script

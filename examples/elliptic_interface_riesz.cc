@@ -1076,7 +1076,7 @@ int main(int argc, char *argv[]) {
     // instantiation is constructed.
     std::string parameter_file =
         (argc > 1) ? std::string(argv[1])
-                   : "../parameters/parameters_elliptic_interface_riesz.prm";
+                   : "../parameters/elliptic_interface_riesz.prm";
     const unsigned int dim = (argc > 2) ? std::stoi(argv[2]) : 2u;
 
     AssertThrow(dim == 2 || dim == 3,

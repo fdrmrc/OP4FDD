@@ -18,7 +18,7 @@
 #     c_M         = c_M_modulus / diam(Omega2)^2
 #
 #  Run from the build directory with:
-#     mpirun -np <N> ./immersed_elasticity_riesz_mpi ../parameters/parameters_immersed_elasticity_riesz.prm
+#     mpirun -np <N> ./immersed_elasticity_riesz_mpi ../parameters/immersed_elasticity_riesz.prm
 #  (append a trailing "3" to run the 3D instantiation instead).
 # =====================================================================
 subsection Immersed Elasticity Problem

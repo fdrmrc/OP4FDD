@@ -146,7 +146,7 @@ using CouplingMatrixType = TrilinosWrappers::SparseMatrix;
 // Settings of one matrix-free multigrid block.
 // ---------------------------------------------------------------------------
 // The defaults are the values measured to plateau on the 2D baseline test case
-// (see parameters_immersed_elasticity_riesz_mf.prm), so that feeding the
+// (see immersed_elasticity_riesz_mf.prm), so that feeding the
 // BASELINE parameter file -- which has no GMG subsections -- to this program
 // already produces the converged configuration.
 struct GMGSettings {
@@ -2091,9 +2091,8 @@ int main(int argc, char *argv[]) {
         Utilities::MPI::this_mpi_process(MPI_COMM_WORLD) == 0 ? 10 : 0);
 
     std::string parameter_file =
-        (argc > 1)
-            ? std::string(argv[1])
-            : "../parameters/parameters_immersed_elasticity_riesz_mf.prm";
+        (argc > 1) ? std::string(argv[1])
+                   : "../parameters/immersed_elasticity_riesz_mf.prm";
     const unsigned int dim = (argc > 2) ? std::stoi(argv[2]) : 2u;
 
     AssertThrow(dim == 2 || dim == 3,

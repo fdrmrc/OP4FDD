@@ -2,7 +2,7 @@
 #  2D test case for immersed_elasticity_riesz_matrix_free.
 #
 #  Identical problem, discretisation and preconditioner to
-#  parameters_immersed_elasticity_riesz.prm -- the ONLY difference is how the
+#  immersed_elasticity_riesz.prm -- the ONLY difference is how the
 #  operators are applied and how the diagonal Riesz blocks are inverted:
 #
 #     B = diag( A1^{-1}, (A2 + c_M*M)^{-1},
@@ -20,8 +20,8 @@
 #  at every degree, so nothing is lost to the multigrid approximation.
 #
 #  Run from the build directory with:
-#     ./immersed_elasticity_riesz_matrix_free ../parameters/parameters_immersed_elasticity_riesz_mf.prm
-#     mpirun -np 4 ./immersed_elasticity_riesz_matrix_free ../parameters/parameters_immersed_elasticity_riesz_mf.prm
+#     ./immersed_elasticity_riesz_matrix_free ../parameters/immersed_elasticity_riesz_mf.prm
+#     mpirun -np 4 ./immersed_elasticity_riesz_matrix_free ../parameters/immersed_elasticity_riesz_mf.prm
 #  This file is 2D only, since its right-hand sides have two components. For the
 #  3D instantiation, give them three and append a trailing "3" to the command.
 # =====================================================================

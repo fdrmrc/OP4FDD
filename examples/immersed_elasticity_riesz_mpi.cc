@@ -1169,7 +1169,7 @@ int main(int argc, char *argv[]) {
 
     std::string parameter_file =
         (argc > 1) ? std::string(argv[1])
-                   : "../parameters/parameters_immersed_elasticity_riesz.prm";
+                   : "../parameters/immersed_elasticity_riesz.prm";
     const unsigned int dim = (argc > 2) ? std::stoi(argv[2]) : 2u;
 
     AssertThrow(dim == 2 || dim == 3,

@@ -164,7 +164,7 @@ variables change its behavior:
 
 
 
-<!-- ## Citations
+## Citations
 
 If you use this code in your research, cite the following preprint:
 
@@ -174,13 +174,13 @@ If you use this code in your research, cite the following preprint:
 @article{OpPrecElliptic,
       title = {Operator preconditioning for fictitious domain discretizations of elliptic interface problems},
       author={Marco Feder},
-      year={},
+      year={2026},
       eprint={},
       archivePrefix={arXiv},
       primaryClass={math.NA},
       url={https://arxiv.org/pdf/}
 }
-``` -->
+```
 
 
 ## Author and contact information

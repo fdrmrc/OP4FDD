@@ -11,7 +11,7 @@
 #  (Using the plain L^2 map M^{-1} makes the MINRES count grow like h^{-1}.)
 #
 #  Run from the build directory with:
-#     ./elliptic_interface_riesz ../parameters/parameters_elliptic_interface_riesz.prm
+#     ./elliptic_interface_riesz ../parameters/elliptic_interface_riesz.prm
 # =====================================================================
 subsection Elliptic Interface Problem
   set Beta_1                             = 1
