@@ -164,23 +164,23 @@ variables change its behavior:
 
 
 
-<!-- ## Citations
+## Citations
 
 If you use this code in your research, cite the following preprint:
 
-[*Operator preconditioning for fictitious domain discretizations of elliptic interface problems* (arXiv)](https://www.)
+[*Operator preconditioning for fictitious domain discretizations of elliptic interface problems* (arXiv)](https://arxiv.org/abs/2611.38685)
 
 ```bibtex
-@article{OpPrecElliptic,
+@article{feder2026operatorpreconditioningfictitiousdomain,
       title = {Operator preconditioning for fictitious domain discretizations of elliptic interface problems},
       author={Marco Feder},
       year={2026},
-      eprint={},
+      eprint={2611.38685},
       archivePrefix={arXiv},
       primaryClass={math.NA},
-      url={https://arxiv.org/pdf/}
+      url={https://arxiv.org/abs/2611.38685}
 }
-``` -->
+```
 
 
 ## Author and contact information
